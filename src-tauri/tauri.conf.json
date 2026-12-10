@@ -1,0 +1,107 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MilierX",
+  "version": "0.1.0",
+  "identifier": "com.milier.milierx",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "node --max-old-space-size=6144 node_modules/vite/bin/vite.js build --config apps/desktop/vite.config.ts"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "MilierX",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 760,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "visible": false,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 18
+        },
+        "hiddenTitle": true,
+        "acceptFirstMouse": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "category": "DeveloperTool",
+    "targets": [
+      "nsis"
+    ],
+    "createUpdaterArtifacts": false,
+    "fileAssociations": [
+      {
+        "ext": [
+          "sql"
+        ],
+        "name": "SQL Script",
+        "description": "SQL script",
+        "role": "Editor",
+        "mimeType": "application/sql"
+      },
+      {
+        "ext": [
+          "db",
+          "sqlite",
+          "sqlite3",
+          "duckdb"
+        ],
+        "name": "Database File",
+        "description": "Database file",
+        "role": "Editor"
+      }
+    ],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/DBX.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "linux/DBX.desktop"
+      }
+    },
+    "macOS": {
+      "entitlements": "Entitlements.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "English",
+          "SimpChinese",
+          "TradChinese"
+        ],
+        "template": "windows/nsis/installer.nsi"
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "shortDescription": "MilierX 数据库与远程运维工作台"
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "milierx"
+        ]
+      }
+    }
+  },
+  "mainBinaryName": "MilierX"
+}
