@@ -4002,16 +4002,16 @@ export const updateGithubAccessConfigured = () => invoke<boolean>("update_github
 export const saveUpdateGithubToken = (token: string) => invoke<void>("save_update_github_token", { token });
 export const clearUpdateGithubToken = () => invoke<void>("clear_update_github_token");
 
-export async function fetchChangelog(lang?: string): Promise<import("@/lib/app/changelog").ChangelogData> {
-  return invoke("fetch_changelog", { lang });
+export async function fetchChangelog(_lang?: string): Promise<import("@/lib/app/changelog").ChangelogData> {
+  return invoke("fetch_changelog");
 }
 
-export async function fetchChangelogIndex(lang?: string): Promise<import("@/lib/app/changelog").ChangelogIndexData> {
-  return invoke("fetch_changelog_index", { lang });
+export async function fetchChangelogIndex(_lang?: string): Promise<import("@/lib/app/changelog").ChangelogIndexData> {
+  return invoke("fetch_changelog_index");
 }
 
-export async function fetchChangelogRelease(lang: string | undefined, tag: string): Promise<import("@/lib/app/changelog").ChangelogRelease> {
-  return invoke("fetch_changelog_release", { lang, tag });
+export async function fetchChangelogRelease(_lang: string | undefined, tag: string): Promise<import("@/lib/app/changelog").ChangelogRelease> {
+  return invoke("fetch_changelog_release", { tag });
 }
 
 export async function getSystemProxyUrl(): Promise<string | null> {

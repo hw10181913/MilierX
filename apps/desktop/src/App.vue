@@ -431,7 +431,6 @@ const {
   openUrl,
   checkUpdates,
   openLatestRelease,
-  changeUpdateDownloadSource,
   ignoreCurrentVersion,
   restoreIgnoredVersion,
   ignoredReleaseVersion,
@@ -6594,7 +6593,6 @@ watch(
           :update-check-message="updateCheckMessage"
           :checking-updates="checkingUpdates"
           :update-check-failed="updateCheckFailed"
-          :update-download-source="settingsStore.editorSettings.updateDownloadSource"
           :private-github-updates="isDesktop && isWindows() && !isDetachedWindowContext"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
@@ -6620,7 +6618,6 @@ watch(
           :is-updating-all="updatingAllUpdates || componentUpdates.updating.value"
           @check-updates="checkAllUpdates"
           @open-latest-release="openLatestRelease"
-          @change-download-source="changeUpdateDownloadSource"
           @download-in-background="downloadUpdateInBackground"
           @cancel-download="cancelDownload"
           @install-downloaded="installDownloadedUpdateWithComponentUpdates"

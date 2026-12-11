@@ -2,14 +2,16 @@ use std::time::Duration;
 
 use reqwest::{header, Client, Response, StatusCode, Url};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::update_portable;
+use dbx_core::changelog::{ChangelogIndex, ChangelogReleaseSummary};
 use dbx_core::update::UpdateChannel;
 
 const REPOSITORY_API: &str = "https://api.github.com/repos/hw10181913/MilierX";
 pub(super) const RELEASES_URL: &str = "https://github.com/hw10181913/MilierX/releases";
 const MAX_RELEASE_LIST_BYTES: usize = 8 * 1024 * 1024;
+const RELEASE_PAGE_SIZE: usize = 100;
 
 #[cfg(target_os = "windows")]
 fn credential() -> Result<keyring::Entry, String> {
@@ -61,10 +63,47 @@ pub(super) fn clear_token() -> Result<(), String> {
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    name: Option<String>,
+    published_at: Option<String>,
     draft: bool,
     prerelease: bool,
     body: Option<String>,
     assets: Vec<Asset>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PublishedRelease {
+    #[serde(flatten)]
+    summary: ChangelogReleaseSummary,
+    markdown: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PublishedChangelog {
+    updated_at: String,
+    releases: Vec<PublishedRelease>,
+}
+
+impl Release {
+    fn summary(&self) -> ChangelogReleaseSummary {
+        ChangelogReleaseSummary {
+            tag: self.tag_name.clone(),
+            name: self.name.clone().unwrap_or_else(|| self.tag_name.clone()),
+            date: self.published_at.clone().unwrap_or_default(),
+        }
+    }
+
+    fn changelog(self) -> PublishedRelease {
+        PublishedRelease { summary: self.summary(), markdown: self.body }
+    }
+}
+
+fn published_releases(mut releases: Vec<Release>) -> Vec<Release> {
+    releases.retain(|release| !release.draft && release.published_at.is_some());
+    // GitHub timestamps are UTC RFC 3339. The release list itself is not sorted by publication date.
+    releases.sort_by(|left, right| right.published_at.cmp(&left.published_at));
+    releases
 }
 
 #[derive(Deserialize)]
@@ -164,9 +203,9 @@ impl GitHub {
         Ok(Self { client, authorization })
     }
 
-    async fn request(&self, path: &str, accept: &'static str) -> Result<Response, String> {
+    async fn request(&self, url: Url, accept: &'static str) -> Result<Response, String> {
         self.client
-            .get(format!("{REPOSITORY_API}/{path}"))
+            .get(url)
             .header(header::AUTHORIZATION, self.authorization.clone())
             .header(header::ACCEPT, accept)
             .header("X-GitHub-Api-Version", "2022-11-28")
@@ -175,9 +214,8 @@ impl GitHub {
             .map_err(|_| "无法连接 GitHub 更新服务。".into())
     }
 
-    async fn releases(&self) -> Result<Vec<Release>, String> {
-        let mut response =
-            checked_response(self.request("releases?per_page=30", "application/vnd.github+json").await?)?;
+    async fn release_json<T: serde::de::DeserializeOwned>(&self, url: Url) -> Result<T, String> {
+        let mut response = checked_response(self.request(url, "application/vnd.github+json").await?)?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| "GitHub 版本列表读取失败。")? {
             if bytes.len().saturating_add(chunk.len()) > MAX_RELEASE_LIST_BYTES {
@@ -186,6 +224,57 @@ impl GitHub {
             bytes.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&bytes).map_err(|_| "GitHub 版本列表格式无效。".into())
+    }
+
+    async fn release_page(&self, page: usize, per_page: usize) -> Result<Vec<Release>, String> {
+        let url = format!("{REPOSITORY_API}/releases?per_page={per_page}&page={page}");
+        self.release_json(Url::parse(&url).map_err(|error| error.to_string())?).await
+    }
+
+    async fn releases(&self) -> Result<Vec<Release>, String> {
+        self.release_page(1, 30).await
+    }
+
+    async fn release_history(&self) -> Result<Vec<Release>, String> {
+        let mut releases = Vec::new();
+        for page in 1.. {
+            let batch = self.release_page(page, RELEASE_PAGE_SIZE).await?;
+            let last_page = batch.len() < RELEASE_PAGE_SIZE;
+            releases.extend(batch);
+            if last_page {
+                break;
+            }
+        }
+        Ok(published_releases(releases))
+    }
+
+    pub async fn changelog_index(&self) -> Result<ChangelogIndex, String> {
+        let releases = self.release_history().await?;
+        Ok(ChangelogIndex {
+            updated_at: releases.first().and_then(|release| release.published_at.clone()).unwrap_or_default(),
+            releases: releases.iter().map(Release::summary).collect(),
+        })
+    }
+
+    pub async fn changelog(&self) -> Result<PublishedChangelog, String> {
+        let releases = self.release_history().await?;
+        Ok(PublishedChangelog {
+            updated_at: releases.first().and_then(|release| release.published_at.clone()).unwrap_or_default(),
+            releases: releases.into_iter().map(Release::changelog).collect(),
+        })
+    }
+
+    pub async fn changelog_release(&self, tag: &str) -> Result<PublishedRelease, String> {
+        if tag.is_empty() || tag == "." || tag == ".." {
+            return Err("发布标签无效。".into());
+        }
+        let mut url = Url::parse(&format!("{REPOSITORY_API}/releases/tags/")).map_err(|error| error.to_string())?;
+        url.path_segments_mut().map_err(|_| "发布地址无效。")?.pop_if_empty().push(tag);
+        let release: Release = self.release_json(url).await?;
+        if release.draft || release.published_at.is_none() || release.tag_name != tag {
+            return Err("该版本尚未发布。".into());
+        }
+        Ok(release.changelog())
     }
 
     pub async fn latest(&self, channel: UpdateChannel, portable: bool, arch: &str) -> Result<Option<Offer>, String> {
@@ -197,7 +286,8 @@ impl GitHub {
     }
 
     pub async fn asset(&self, id: u64) -> Result<Response, String> {
-        let response = self.request(&format!("releases/assets/{id}"), "application/octet-stream").await?;
+        let url = Url::parse(&Self::asset_url(id)).map_err(|error| error.to_string())?;
+        let response = self.request(url, "application/octet-stream").await?;
         if response.status() != StatusCode::FOUND && response.status() != StatusCode::TEMPORARY_REDIRECT {
             return checked_response(response);
         }

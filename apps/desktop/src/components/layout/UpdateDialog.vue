@@ -4,19 +4,18 @@ import { useI18n } from "vue-i18n";
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, Loader2, RefreshCw, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getAppVersion, type UpdateInfo } from "@/lib/backend/api";
-import type { AgentDriverInfo, McpServerStatus, UpdateDownloadSource } from "@/lib/backend/tauri";
+import type { AgentDriverInfo, McpServerStatus } from "@/lib/backend/tauri";
 import type { JdbcPluginStatus } from "@/types/database";
 import { pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
 import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isUpdatePreviewMockEnabled } from "@/lib/updates/updatePreviewMock";
-import { canDownloadAndInstallUpdate, deriveAppUpdateStatus, isNewerRemoteVersion, resolveReleaseTagUrl } from "@/composables/useAppUpdater";
+import { canDownloadAndInstallUpdate, deriveAppUpdateStatus, isNewerRemoteVersion } from "@/composables/useAppUpdater";
 import type { ComponentUpdateCategory } from "@/composables/useComponentUpdates";
 import { currentLocale } from "@/i18n";
 import { displayAppVersion } from "@/lib/app/promotedBuild";
-import { changelogLangFromLocale, createLatestRequestGuard, fetchChangelogIndex, type ChangelogReleaseSummary } from "@/lib/app/changelog";
+import { changelogLangFromLocale, changelogReleaseUrl, createLatestRequestGuard, fetchChangelogIndex, type ChangelogReleaseSummary } from "@/lib/app/changelog";
 import DriverInstallProgressCircle from "@/components/config/DriverInstallProgressCircle.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
 import UpdateGithubAccess from "./UpdateGithubAccess.vue";
@@ -44,7 +43,6 @@ const props = withDefaults(
     activeTaskCount: number;
     checkingUpdates: boolean;
     updateCheckFailed: boolean;
-    updateDownloadSource: UpdateDownloadSource;
     privateGithubUpdates?: boolean;
     driverUpdates?: AgentDriverInfo[];
     driverBatchCompleted?: number;
@@ -86,7 +84,6 @@ const emit = defineEmits<{
   restart: [];
   "ignore-version": [];
   "restore-ignored-version": [];
-  "change-download-source": [source: UpdateDownloadSource];
   "install-component-updates": [category: ComponentUpdateCategory];
   "update-all": [];
 }>();
@@ -133,7 +130,7 @@ const stableDowngradeBlocked = computed(() => {
 const olderReleases = computed(() => {
   const current = currentVersion.value;
   if (!current) return [];
-  return historyReleases.value.filter((release) => !release.tag.includes("-beta.") && isNewerRemoteVersion(current, release.tag));
+  return historyReleases.value.filter((release) => isNewerRemoteVersion(current, release.tag));
 });
 const visibleOlderReleases = computed(() => olderReleases.value.slice(0, historyVisibleCount.value));
 const hasMoreOlderReleases = computed(() => historyVisibleCount.value < olderReleases.value.length);
@@ -283,6 +280,7 @@ async function loadOlderReleases() {
     historyReleases.value = data.releases;
   } catch (error) {
     if (!historyRequest.isCurrent(requestId)) return;
+    historyReleases.value = [];
     historyError.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (historyRequest.isCurrent(requestId)) historyLoading.value = false;
@@ -310,7 +308,12 @@ function formatOlderReleaseDate(dateStr: string) {
 
 // 回退只提供跳转：旧版本安装包由用户自行下载安装，应用不做静默降级
 function openOlderReleasePage(tag: string) {
-  openExternalUrl(props.privateGithubUpdates ? resolveReleaseTagUrl(tag, "official") : resolveReleaseTagUrl(tag, props.updateDownloadSource));
+  openExternalUrl(changelogReleaseUrl(tag));
+}
+
+function refreshGithubUpdates() {
+  void loadOlderReleases();
+  emit("check-updates");
 }
 
 watch(
@@ -432,7 +435,7 @@ watch(
           <ChangelogPanel v-if="selectedTab === 'changelog'" :checking-updates="checkingUpdates || isInstallingUpdate" @check-updates="emit('check-updates')" />
           <template v-else-if="selectedTab === 'app'">
             <div class="space-y-3">
-              <UpdateGithubAccess v-if="privateGithubUpdates && !isDownloadingUpdate && !isInstallingUpdate" @changed="emit('check-updates')" />
+              <UpdateGithubAccess v-if="privateGithubUpdates && !isDownloadingUpdate && !isInstallingUpdate" @changed="refreshGithubUpdates" />
               <div v-if="updateInfo?.channel === 'beta'" class="inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
                 {{ t("updates.betaChannelBadge") }}
               </div>
@@ -497,7 +500,7 @@ watch(
                   {{ t("updates.checking") }}
                 </div>
                 <div v-else-if="historyError" role="alert" class="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-destructive">
-                  {{ t("updates.historyLoadFailed") }}
+                  {{ t("updates.historyLoadFailed") }} {{ historyError }}
                 </div>
                 <template v-else>
                   <div class="divide-y overflow-hidden rounded-md border">
@@ -588,18 +591,6 @@ watch(
         </div>
 
         <DialogFooter v-if="selectedTab === 'app'" data-update-footer class="mx-0 mb-0 flex-row flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 shrink-0 rounded-none border-t px-[22px] pb-2.5 pt-2.5 justify-end sm:gap-1">
-          <div v-if="!privateGithubUpdates && !updateReady && !isInstallingUpdate && !updateDownloaded && (updateInfo?.update_available || updateCheckFailed)" class="flex flex-none items-center gap-1.5 whitespace-nowrap self-start sm:mr-auto sm:self-center">
-            <span class="text-xs text-muted-foreground">{{ t("updates.source") }}</span>
-            <Select :model-value="updateDownloadSource" :disabled="checkingUpdates || isIgnoringUpdate" @update:model-value="(value) => value && emit('change-download-source', value as UpdateDownloadSource)">
-              <SelectTrigger class="h-8 w-[124px] shrink-0 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="official">{{ t("updates.sourceOfficial") }}</SelectItem>
-                <SelectItem value="cnb">{{ t("updates.sourceCnb") }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
           <template v-if="hasAppUpdate">
             <div v-if="updateInfo?.update_available" class="flex min-w-0 flex-wrap items-center gap-1 sm:justify-end">
               <Button v-if="canIgnoreVersion" variant="ghost" class="shrink-0 px-2" :disabled="isIgnoringUpdate" @click="emit('ignore-version')">

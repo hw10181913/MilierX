@@ -7,14 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { currentLocale } from "@/i18n";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { MILIERX_RELEASES_URL } from "@/lib/app/projectLinks";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
 import {
   changelogLangFromLocale,
   changelogReleaseUrl,
-  changelogWebsiteUrl,
   clearChangelogCache,
   createLatestRequestGuard,
-  displayChangelogTag,
   fetchChangelogIndex,
   fetchChangelogRelease,
   type ChangelogItem,
@@ -219,7 +218,7 @@ watch(changelogLang, (lang) => {
           <CloudDownload v-else class="mr-1 h-3.5 w-3.5" />
           {{ t("updates.check") }}
         </Button>
-        <Button type="button" variant="outline" size="sm" :disabled="loading" @click="openExternalUrl(changelogWebsiteUrl(changelogLang))">
+        <Button type="button" variant="outline" size="sm" :disabled="loading" @click="openExternalUrl(MILIERX_RELEASES_URL)">
           <ExternalLink class="mr-1 h-3.5 w-3.5" />
           {{ t("settings.changelogOpenWebsite") }}
         </Button>
@@ -236,10 +235,10 @@ watch(changelogLang, (lang) => {
     </div>
 
     <div v-else-if="error && !entries.length" class="mt-4 space-y-3">
-      <p class="text-sm text-destructive">{{ t("settings.changelogLoadFailed") }}</p>
+      <p class="text-sm text-destructive">{{ t("settings.changelogLoadFailed") }} {{ error }}</p>
       <div class="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" @click="load(true)">{{ t("settings.changelogRetry") }}</Button>
-        <Button type="button" variant="outline" size="sm" @click="openExternalUrl(changelogWebsiteUrl(changelogLang))">
+        <Button type="button" variant="outline" size="sm" @click="openExternalUrl(MILIERX_RELEASES_URL)">
           <ExternalLink class="mr-1 h-3.5 w-3.5" />
           {{ t("settings.changelogOpenWebsite") }}
         </Button>
@@ -253,7 +252,7 @@ watch(changelogLang, (lang) => {
         <button type="button" class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-expanded="isExpanded(release.tag)" @click="toggleRelease(release.tag)">
           <Badge variant="secondary" class="shrink-0 gap-1 font-mono text-[11px]">
             <Tag class="h-3 w-3" />
-            {{ displayChangelogTag(release.tag).replace(/^v/, "") }}
+            {{ release.tag.replace(/^v/, "") }}
           </Badge>
           <span v-if="isLatestRelease(release.tag)" class="shrink-0 rounded-sm bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide text-primary-foreground">
             {{ t("settings.changelogNew") }}
@@ -266,7 +265,8 @@ watch(changelogLang, (lang) => {
 
         <div v-if="isExpanded(release.tag)" class="border-t border-border/60 px-3 py-3">
           <template v-if="releaseFor(release.tag)">
-            <template v-if="releaseSections(release.tag).length">
+            <p v-if="releaseFor(release.tag)?.markdown?.trim()" class="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">{{ releaseFor(release.tag)?.markdown }}</p>
+            <template v-else-if="releaseSections(release.tag).length">
               <div v-for="(section, sectionIndex) in releaseSections(release.tag)" :key="`${release.tag}-${section.type}-${sectionIndex}`" :class="sectionIndex > 0 ? 'mt-3' : ''">
                 <div class="mb-1.5 text-xs font-semibold text-foreground">{{ sectionLabel(section.type, section.title) }}</div>
                 <ul class="space-y-1.5">

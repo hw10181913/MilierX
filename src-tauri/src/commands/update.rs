@@ -438,24 +438,18 @@ pub async fn check_for_updates(channel: Option<UpdateChannel>) -> Result<UpdateI
 }
 
 #[tauri::command]
-pub async fn fetch_changelog(lang: Option<String>) -> Result<dbx_core::changelog::ChangelogData, String> {
-    let lang = lang.unwrap_or_else(|| "en".to_string());
-    dbx_core::changelog::fetch_changelog(&lang).await
+pub(crate) async fn fetch_changelog() -> Result<update_github::PublishedChangelog, String> {
+    GitHub::configured()?.changelog().await
 }
 
 #[tauri::command]
-pub async fn fetch_changelog_index(lang: Option<String>) -> Result<dbx_core::changelog::ChangelogIndex, String> {
-    let lang = lang.unwrap_or_else(|| "en".to_string());
-    dbx_core::changelog::fetch_changelog_index(&lang).await
+pub async fn fetch_changelog_index() -> Result<dbx_core::changelog::ChangelogIndex, String> {
+    GitHub::configured()?.changelog_index().await
 }
 
 #[tauri::command]
-pub async fn fetch_changelog_release(
-    lang: Option<String>,
-    tag: String,
-) -> Result<dbx_core::changelog::ChangelogRelease, String> {
-    let lang = lang.unwrap_or_else(|| "en".to_string());
-    dbx_core::changelog::fetch_changelog_release(&lang, &tag).await
+pub(crate) async fn fetch_changelog_release(tag: String) -> Result<update_github::PublishedRelease, String> {
+    GitHub::configured()?.changelog_release(&tag).await
 }
 
 #[tauri::command]

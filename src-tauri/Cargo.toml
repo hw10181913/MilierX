@@ -1,6 +1,6 @@
 [package]
 name = "milierx"
-version = "0.1.2"
+version = "0.1.3"
 description = "MilierX database and remote workspace"
 authors = ["MilierX"]
 license = "Apache-2.0"

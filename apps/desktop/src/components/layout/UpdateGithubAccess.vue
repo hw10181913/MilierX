@@ -3,6 +3,7 @@ import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { clearChangelogCache } from "@/lib/app/changelog";
 import { clearUpdateGithubToken, saveUpdateGithubToken, updateGithubAccessConfigured } from "@/lib/backend/tauri";
 
 const emit = defineEmits<{ changed: [] }>();
@@ -37,6 +38,7 @@ async function save() {
     await saveUpdateGithubToken(token.value);
     configured.value = true;
     closeEditor();
+    clearChangelogCache();
     emit("changed");
   } catch (cause) {
     error.value = String(cause);
@@ -54,6 +56,7 @@ async function remove() {
     await clearUpdateGithubToken();
     configured.value = false;
     closeEditor();
+    clearChangelogCache();
     emit("changed");
   } catch (cause) {
     error.value = String(cause);
