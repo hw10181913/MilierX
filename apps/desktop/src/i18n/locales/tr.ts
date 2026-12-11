@@ -9245,6 +9245,8 @@ export default withEnglishFallback({
       full: "Yüksek risk",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Ana makineler ve terminaller", description: "İzin verilen terminallerin çıktısını okuyun ve her komutu ayrı ayrı onaylayarak gönderin." },
+      milierxSftp: { title: "Ana makine dosyaları", description: "İzin verilen SSH oturumlarındaki SFTP dizinlerine göz atın." },
       coreDiscovery: { title: "Keşif ve bağlam", description: "Bağlantıları ve veritabanlarını listeleyin, model için şema bağlamını alın." },
       sqlQuery: { title: "SQL sorgusu", description: "Sorguları ve betikleri çalıştırın. Her ifadenin riski her çağrıda sınıflandırılır." },
       sqlSession: { title: "Oturumlar ve işlemler", description: "Çağrılar arasında aynı oturumu koruyun ve işlemleri yönetin." },

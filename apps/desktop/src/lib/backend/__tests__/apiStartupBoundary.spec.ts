@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   installAgent: vi.fn(),
   upgradeAllAgents: vi.fn(),
   reinstallJre: vi.fn(),
+  prepareJdbcRuntime: vi.fn(),
+  installJdbcPlugin: vi.fn(),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/backend/tauri", () => mocks);
@@ -44,5 +46,15 @@ describe("startup API dependency boundary", () => {
     expect(mocks.upgradeAllAgents).toHaveBeenCalledWith("cloudflare", "upgrade-1");
     expect(mocks.reinstallJre).toHaveBeenCalledWith("java-21", "cloudflare", "jre-1");
     expect(mocks.settingsImported).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the selected mirror and exact runtime when preparing Java without reinstalling agents", async () => {
+    const api = await import("../api");
+    settings.editorSettings.updateDownloadSource = "cnb";
+    await api.prepareJdbcRuntime("17", "prepare-17");
+    await api.installJdbcPlugin();
+    expect(mocks.prepareJdbcRuntime).toHaveBeenCalledExactlyOnceWith("17", "cnb", "prepare-17");
+    expect(mocks.installJdbcPlugin).toHaveBeenCalledExactlyOnceWith("cnb");
+    expect(mocks.reinstallJre).not.toHaveBeenCalled();
   });
 });

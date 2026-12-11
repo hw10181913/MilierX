@@ -9,6 +9,7 @@ use dbx_core::jdbc::{
     self, JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcMavenInstallRequest, JdbcPluginStatus,
 };
 use dbx_core::plugins::PluginRuntimeEnv;
+use serde::Deserialize;
 use tokio::sync::broadcast;
 
 use crate::error::AppError;
@@ -130,28 +131,65 @@ pub async fn get_jdbc_plugin_status(State(state): State<Arc<WebState>>) -> Resul
     Ok(Json(jdbc::get_jdbc_plugin_status(root).await.map_err(AppError::internal)?))
 }
 
-pub async fn prepare_jdbc_runtime(State(state): State<Arc<WebState>>) -> Result<Json<()>, AppError> {
-    ensure_jdbc_runtime(&state).await?;
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JdbcRuntimeRequest {
+    jre_key: Option<String>,
+    source: Option<dbx_core::DownloadSource>,
+    operation_id: Option<String>,
+}
+
+pub async fn prepare_jdbc_runtime(
+    State(state): State<Arc<WebState>>,
+    request: Option<Json<JdbcRuntimeRequest>>,
+) -> Result<Json<()>, AppError> {
+    let request = request.map(|Json(request)| request).unwrap_or_default();
+    let key = requested_jre_key(request.jre_key.as_deref()).map_err(AppError::bad_request)?;
+    ensure_jdbc_runtime(&state, key, request.source.unwrap_or_default(), request.operation_id.as_deref()).await?;
     Ok(Json(()))
 }
 
-async fn ensure_jdbc_runtime(state: &WebState) -> Result<(), AppError> {
-    let tx = progress_sender(state, "global").await;
-    ensure_java_runtime_ready(&state.app.agent_manager, DEFAULT_JRE_KEY, dbx_core::DownloadSource::default(), |event| {
-        send_progress_event(&tx, event);
-    })
-    .await
-    .map(|_| ())
-    .map_err(AppError::internal)
+fn requested_jre_key(key: Option<&str>) -> Result<&str, String> {
+    let key = key.unwrap_or(DEFAULT_JRE_KEY);
+    if key.is_empty()
+        || key.len() > 64
+        || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("Invalid JRE key".into());
+    }
+    Ok(key)
 }
 
-pub async fn install_jdbc_plugin(State(state): State<Arc<WebState>>) -> Result<Json<JdbcPluginStatus>, AppError> {
+async fn ensure_jdbc_runtime(
+    state: &WebState,
+    jre_key: &str,
+    source: dbx_core::DownloadSource,
+    operation_id: Option<&str>,
+) -> Result<(), AppError> {
+    let tx = progress_sender(state, "global").await;
+    let progress = |event: AgentProgressEvent| {
+        let event = match operation_id {
+            Some(id) => event.with_operation_id(id),
+            None => event,
+        };
+        send_progress_event(&tx, event);
+    };
+    ensure_java_runtime_ready(&state.app.agent_manager, jre_key, source, &progress).await.map_err(AppError::internal)?;
+    progress(AgentProgressEvent::step("done"));
+    Ok(())
+}
+
+pub async fn install_jdbc_plugin(
+    State(state): State<Arc<WebState>>,
+    request: Option<Json<JdbcRuntimeRequest>>,
+) -> Result<Json<JdbcPluginStatus>, AppError> {
+    let request = request.map(|Json(request)| request).unwrap_or_default();
     let root = state.app.plugins.root_dir();
     let tx = progress_sender(&state, "global").await;
     let status = jdbc::install_jdbc_plugin_with_progress(root, |event| send_progress_event(&tx, event))
         .await
         .map_err(AppError::internal)?;
-    ensure_jdbc_runtime(&state).await?;
+    ensure_jdbc_runtime(&state, DEFAULT_JRE_KEY, request.source.unwrap_or_default(), None).await?;
     Ok(Json(status))
 }
 
@@ -212,7 +250,32 @@ fn send_progress_event(tx: &broadcast::Sender<String>, event: AgentProgressEvent
 
 #[cfg(test)]
 mod tests {
-    use super::safe_upload_file_name;
+    use super::{requested_jre_key, safe_upload_file_name, JdbcRuntimeRequest, DEFAULT_JRE_KEY};
+
+    #[test]
+    fn runtime_request_keeps_the_selected_version_source_and_operation() {
+        let defaults: JdbcRuntimeRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(requested_jre_key(defaults.jre_key.as_deref()).unwrap(), DEFAULT_JRE_KEY);
+        assert!(defaults.source.is_none());
+        assert!(defaults.operation_id.is_none());
+
+        let request: JdbcRuntimeRequest = serde_json::from_str(
+            r#"{"jreKey":"25","source":"cnb","operationId":"prepare-java"}"#,
+        )
+        .unwrap();
+        assert_eq!(requested_jre_key(request.jre_key.as_deref()).unwrap(), "25");
+        assert_eq!(request.source, Some(dbx_core::DownloadSource::Cnb));
+        assert_eq!(request.operation_id.as_deref(), Some("prepare-java"));
+        assert!(serde_json::from_str::<JdbcRuntimeRequest>(r#"{"source":"unsupported"}"#).is_err());
+    }
+
+    #[test]
+    fn invalid_jre_identifiers_do_not_become_paths_or_fall_back_to_default() {
+        for key in ["", "../21", r"..\21", "21/../../outside", "C:21", ".", " 21 "] {
+            assert!(requested_jre_key(Some(key)).is_err(), "{key}");
+        }
+        assert_eq!(requested_jre_key(Some("unknown-vendor")).unwrap(), "unknown-vendor");
+    }
 
     #[test]
     fn upload_file_name_rejects_path_components() {

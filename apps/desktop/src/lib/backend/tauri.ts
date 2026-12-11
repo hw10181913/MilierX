@@ -797,18 +797,47 @@ export interface AiStreamChunk {
   error?: string;
 }
 
-export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void): Promise<void> {
-  const unlisten: UnlistenFn = await listen<AiStreamChunk>("ai-stream-chunk", (event) => {
-    if (event.payload.session_id === sessionId) {
+export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void, signal?: AbortSignal): Promise<void> {
+  const abortError = () => new DOMException("AI 请求已取消", "AbortError");
+  if (signal?.aborted) throw abortError();
+  let unlisten: UnlistenFn | undefined;
+  let listening = true;
+  const cleanup = () => {
+    if (listening && unlisten) {
+      listening = false;
+      unlisten();
+    }
+  };
+  unlisten = await listen<AiStreamChunk>("ai-stream-chunk", (event) => {
+    if (!signal?.aborted && event.payload.session_id === sessionId) {
       onChunk(event.payload);
-      if (event.payload.done) unlisten();
+      if (event.payload.done) cleanup();
     }
   });
+  // A panel can close while the native event subscription is initializing.
+  // That request must never reach ai_stream or the configured provider.
+  if (signal?.aborted) {
+    cleanup();
+    throw abortError();
+  }
+  let rejectCancellation: ((error: DOMException) => void) | undefined;
+  const cancellation = signal
+    ? new Promise<never>((_resolve, reject) => {
+        rejectCancellation = reject;
+      })
+    : undefined;
+  const cancel = () => {
+    void invoke("ai_cancel_stream", { sessionId }).catch(() => {});
+    rejectCancellation?.(abortError());
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
-    await invoke("ai_stream", { sessionId, request });
-  } catch (e) {
-    unlisten();
-    throw e;
+    const completion = invoke<void>("ai_stream", { sessionId, request });
+    if (cancellation) await Promise.race([completion, cancellation]);
+    else await completion;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    cleanup();
   }
 }
 
@@ -3657,12 +3686,12 @@ export async function jdbcPluginStatus(): Promise<JdbcPluginStatus> {
   return invoke("jdbc_plugin_status");
 }
 
-export async function prepareJdbcRuntime(): Promise<void> {
-  return invoke("prepare_jdbc_runtime");
+export async function prepareJdbcRuntime(jreKey?: string, source?: UpdateDownloadSource, operationId?: string): Promise<void> {
+  return invoke("prepare_jdbc_runtime", { jreKey, source, operationId });
 }
 
-export async function installJdbcPlugin(): Promise<JdbcPluginStatus> {
-  return invoke("install_jdbc_plugin");
+export async function installJdbcPlugin(source?: UpdateDownloadSource): Promise<JdbcPluginStatus> {
+  return invoke("install_jdbc_plugin", { source });
 }
 
 export async function installJdbcPluginLocal(path: string | File): Promise<JdbcPluginStatus> {

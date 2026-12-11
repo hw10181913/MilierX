@@ -2,6 +2,7 @@ import type { UpdateInfo } from "@/lib/backend/api";
 import type { AgentDriverInfo, McpServerStatus } from "@/lib/backend/tauri";
 import type { JdbcPluginStatus } from "@/types/database";
 import type { MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
+import { MILIERX_RELEASES_URL } from "@/lib/app/projectLinks";
 
 export function isUpdatePreviewMockEnabled(): boolean {
   return import.meta.env.DEV && import.meta.env.VITE_DBX_MOCK_UPDATES === "1";
@@ -17,7 +18,7 @@ export function previewAppUpdateInfo(currentVersion: string): UpdateInfo {
     portable_mode: false,
     manual_update_only: false,
     release_name: showAppUpdate ? "DBX v0.6.16 Preview" : `DBX v${current}`,
-    release_url: "https://github.com/t8y2/dbx/releases",
+    release_url: MILIERX_RELEASES_URL,
     release_notes: showAppUpdate
       ? `## 更新预览
 

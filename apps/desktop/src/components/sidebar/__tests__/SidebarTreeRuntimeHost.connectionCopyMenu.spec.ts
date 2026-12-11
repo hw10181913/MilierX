@@ -184,7 +184,7 @@ describe("SidebarTreeRuntimeHost connection copy menu (#16161)", () => {
     // anchor on the repo root (vitest's cwd) like the file-scanning app-tests do.
     const localesDir = resolve(process.cwd(), "apps/desktop/src/i18n/locales");
     for (const locale of locales) {
-      const source = readFileSync(join(localesDir, `${locale}.ts`), "utf8");
+      const source = readFileSync(join(localesDir, `${locale}.ts`), "utf8").replace(/\r\n/g, "\n");
       // Source-level assertion: the en fallback is deep-merged at import time, so an
       // imported module cannot prove the locale file itself declares the key.
       const value = source.match(/^\s*fullPath:.*\n\s*copyConnectionId:\s*"((?:[^"\\]|\\.)*)",\s*$/m)?.[1];

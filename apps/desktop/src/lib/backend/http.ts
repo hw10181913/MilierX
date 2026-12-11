@@ -1068,12 +1068,12 @@ export async function jdbcPluginStatus(): Promise<JdbcPluginStatus> {
   return get("/api/jdbc/plugin/status");
 }
 
-export async function prepareJdbcRuntime(): Promise<void> {
-  return post("/api/jdbc/runtime/prepare", {});
+export async function prepareJdbcRuntime(jreKey?: string, source?: UpdateDownloadSource, operationId?: string): Promise<void> {
+  return post("/api/jdbc/runtime/prepare", { jreKey, source, operationId });
 }
 
-export async function installJdbcPlugin(): Promise<JdbcPluginStatus> {
-  return post("/api/jdbc/plugin/install", {});
+export async function installJdbcPlugin(source?: UpdateDownloadSource): Promise<JdbcPluginStatus> {
+  return post("/api/jdbc/plugin/install", { source });
 }
 
 export async function installJdbcPluginLocal(pathOrFile: string | File): Promise<JdbcPluginStatus> {
@@ -2472,43 +2472,63 @@ export async function aiComplete(request: AiCompletionRequest): Promise<string> 
   return post("/api/ai/complete", { request });
 }
 
-export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void): Promise<void> {
-  const res = await fetch(apiUrl("/api/ai/stream"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, request }),
-  });
-  if (!res.ok) throw await backendResponseError(res);
+export async function aiStream(sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new DOMException("AI 请求已取消", "AbortError");
+  // Closing SSE alone does not cancel the detached provider task on the server.
+  const cancel = () => {
+    void aiCancelStream(sessionId).catch(() => {});
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const res = await fetch(apiUrl("/api/ai/stream"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, request }),
+      ...(signal ? { signal } : {}),
+    });
+    if (!res.ok) throw await backendResponseError(res);
 
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new DOMException("AI 请求已取消", "AbortError");
+      }
+      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new DOMException("AI 请求已取消", "AbortError");
+      }
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
 
-    for (const line of lines) {
-      if (line.startsWith("data:")) {
-        const data = line.slice(5).trim();
-        if (data && data !== "[DONE]") {
-          let chunk: AiStreamChunk;
-          try {
-            chunk = JSON.parse(data);
-          } catch {
-            // skip malformed JSON
-            continue;
+      for (const line of lines) {
+        if (signal?.aborted) throw new DOMException("AI 请求已取消", "AbortError");
+        if (line.startsWith("data:")) {
+          const data = line.slice(5).trim();
+          if (data && data !== "[DONE]") {
+            let chunk: AiStreamChunk;
+            try {
+              chunk = JSON.parse(data);
+            } catch {
+              // skip malformed JSON
+              continue;
+            }
+            if (chunk.error) throw new Error(chunk.error);
+            onChunk(chunk);
+            if (chunk.done) return;
           }
-          if (chunk.error) throw new Error(chunk.error);
-          onChunk(chunk);
-          if (chunk.done) return;
         }
       }
     }
+  } finally {
+    signal?.removeEventListener("abort", cancel);
   }
 }
 

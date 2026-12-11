@@ -81,7 +81,7 @@ function enqueue(approval: Approval) {
   if (pending.value.some((item) => item.id === approval.id)) return;
   // A remembered tool skips the dialog entirely: the stored consent answers
   // this call and the visible queue is not touched.
-  if (approval.type === "tool" && toolConsented(approval.tool)) {
+  if (approval.type === "tool" && approval.kind !== "terminal_command" && toolConsented(approval.tool)) {
     void invoke("respond_mcp_sql_approval", { id: approval.id, decision: "once" }).catch((error) => {
       console.error("[DBX] MCP approval auto-approve failed:", error);
     });
@@ -139,7 +139,7 @@ async function decide(decision: "once" | "hour" | "day" | "deny") {
   const approval = current.value;
   if (!approval) return;
   pending.value.shift();
-  if (approval.type === "tool" && decision === "once" && rememberTool.value) saveToolConsent(approval.tool);
+  if (approval.type === "tool" && approval.kind !== "terminal_command" && decision === "once" && rememberTool.value) saveToolConsent(approval.tool);
   rememberTool.value = false;
   try {
     // One response channel for both kinds; tool approvals only accept once/deny.
@@ -150,6 +150,7 @@ async function decide(decision: "once" | "hour" | "day" | "deny") {
 }
 
 function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
+  if (approval.kind === "terminal_command") return "确认 MCP 终端命令";
   if (approval.kind === "redis_command") return t("settings.mcpToolApprovalRedisTitle");
   if (approval.kind === "plugin_tool") return t("settings.mcpToolApprovalPluginTitle", { plugin: approval.plugin ?? approval.tool });
   return t("settings.mcpToolApprovalGenericTitle");
@@ -192,7 +193,7 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
           <p class="text-xs font-medium text-muted-foreground">{{ t("settings.mcpToolApprovalDetail") }}</p>
           <pre class="max-h-64 overflow-auto rounded border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all" data-mcp-approval-detail>{{ current.detail }}</pre>
         </div>
-        <label class="flex items-center gap-2 text-xs text-muted-foreground" data-mcp-approval-remember>
+        <label v-if="current.kind !== 'terminal_command'" class="flex items-center gap-2 text-xs text-muted-foreground" data-mcp-approval-remember>
           <input v-model="rememberTool" type="checkbox" class="size-3.5 accent-primary" />
           {{ t("settings.mcpToolApprovalAutoApprove") }}
         </label>

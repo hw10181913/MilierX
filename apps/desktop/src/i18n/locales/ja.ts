@@ -11171,6 +11171,8 @@ export default withEnglishFallback({
       full: "高リスク",
     },
     mcpToolset: {
+      milierxTerminal: { title: "ホストとターミナル", description: "許可されたターミナルの出力を読み取り、コマンドごとに確認して送信します。" },
+      milierxSftp: { title: "ホストのファイル", description: "許可された SSH セッションの SFTP ディレクトリを参照します。" },
       coreDiscovery: { title: "検出とコンテキスト", description: "接続とデータベースを一覧表示し、モデル向けのスキーマ情報を取得します。" },
       sqlQuery: { title: "SQL クエリ", description: "クエリやスクリプトを実行します。各文のリスクは呼び出しごとに判定されます。" },
       sqlSession: { title: "セッションとトランザクション", description: "呼び出し間でセッションを維持し、トランザクションを制御します。" },

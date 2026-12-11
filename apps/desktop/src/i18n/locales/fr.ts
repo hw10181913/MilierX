@@ -11860,6 +11860,8 @@ export default withEnglishFallback({
     mcpToolQuery: "Exécuter une requête SQL en lecture seule",
     mcpToolSkippedConnections: "{count} de vos connexions ne peuvent pas l'utiliser",
     mcpToolset: {
+      milierxTerminal: { title: "Hôtes et terminaux", description: "Lire la sortie des terminaux autorisés et envoyer des commandes avec une confirmation individuelle." },
+      milierxSftp: { title: "Fichiers de l’hôte", description: "Parcourir les répertoires SFTP des sessions SSH autorisées." },
       adminConnections: {
         description: "Ajouter, dupliquer et supprimer des connexions MilierX.",
         title: "Gestion des connexions",

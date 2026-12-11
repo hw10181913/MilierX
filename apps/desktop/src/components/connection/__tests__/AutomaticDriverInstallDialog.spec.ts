@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   installAgent: vi.fn(),
   getAgentJavaRuntimeConfig: vi.fn(),
   reinstallJre: vi.fn(),
+  prepareJdbcRuntime: vi.fn(),
   listenAgentInstallProgress: vi.fn(),
   cancelAgentInstall: vi.fn(),
   notifyComponentUpdatesChanged: vi.fn(),
@@ -93,6 +94,7 @@ beforeEach(() => {
   mocks.installAgent.mockResolvedValue(undefined);
   mocks.getAgentJavaRuntimeConfig.mockResolvedValue({ mode: "managed", custom_java_path: null });
   mocks.reinstallJre.mockResolvedValue(undefined);
+  mocks.prepareJdbcRuntime.mockResolvedValue(undefined);
   mocks.cancelAgentInstall.mockResolvedValue(undefined);
   unlisten = vi.fn();
   mocks.listenAgentInstallProgress.mockImplementation(async (callback: typeof handler) => {

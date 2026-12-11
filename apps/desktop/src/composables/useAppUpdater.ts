@@ -11,6 +11,7 @@ import { isUpdatePreparationError, UpdatePreparationError } from "@/lib/app/upda
 import { displayAppVersion, isPrereleaseBuild, isPromotedBuild, recordPromotedBuild } from "@/lib/app/promotedBuild";
 import { uuid } from "@/lib/common/utils";
 import { isUpdatePreviewMockEnabled, previewAppUpdateInfo } from "@/lib/updates/updatePreviewMock";
+import { MILIERX_RELEASES_URL, MILIERX_REPOSITORY_URL, projectReleaseNavigationUrl } from "@/lib/app/projectLinks";
 
 type RunningUpdateDownload = Extract<UpdateDownloadState, { state: "downloading" }>;
 const UPDATE_DOWNLOAD_POLL_MS = 500;
@@ -25,6 +26,8 @@ function isDownloadCancellationError(message: string): boolean {
 }
 
 interface UseAppUpdaterOptions {
+  /** MilierX keeps automatic application replacement disabled by default. */
+  updatesDisabled?: boolean;
   getActiveTaskCount?: () => number;
   prepareForUpdate?: () => Promise<() => void>;
 }
@@ -183,14 +186,14 @@ export function tagVersion(version: string): string {
 
 export function resolveUpdateReleaseUrl(info: api.UpdateInfo | null, source: unknown, fallbackUrl: string): string {
   // Beta releases are mirrored to CNB only after promotion to stable.
-  if (info?.channel === "beta") return info.release_url || fallbackUrl;
+  if (info?.channel === "beta") return projectReleaseNavigationUrl(info.release_url || fallbackUrl);
   const normalizedSource = normalizeUpdateDownloadSource(source);
   if (normalizedSource === "cnb" && (info?.release_tag || info?.latest_version)) {
     const tag = info.release_tag ?? tagVersion(info.latest_version);
     return `https://cnb.cool/dbxio.com/dbx/-/releases/tag/${encodeURIComponent(tag)}`;
   }
   if (normalizedSource === "cnb") return "https://cnb.cool/dbxio.com/dbx/-/releases";
-  return info?.release_url || fallbackUrl;
+  return projectReleaseNavigationUrl(info?.release_url || fallbackUrl);
 }
 
 /**
@@ -202,7 +205,7 @@ export function resolveReleaseTagUrl(tag: string, source: unknown): string {
   if (normalizeUpdateDownloadSource(source) === "cnb") {
     return `https://cnb.cool/dbxio.com/dbx/-/releases/tag/${encodeURIComponent(normalizedTag)}`;
   }
-  return `https://github.com/t8y2/dbx/releases/tag/${encodeURIComponent(normalizedTag)}`;
+  return `${MILIERX_REPOSITORY_URL}/releases/tag/${encodeURIComponent(normalizedTag)}`;
 }
 
 export async function resolveUpdaterProxy(): Promise<string | undefined> {
@@ -219,7 +222,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const { t } = useI18n();
   const settingsStore = useSettingsStore();
   // MilierX has its own product identity; upstream DBX releases must never replace it.
-  const updaterDisabled = true;
+  const updaterDisabled = options.updatesDisabled ?? true;
   type Phase = "idle" | "checking" | "downloading" | "ready" | "preparing" | "installing" | "restart";
   const phase = ref<Phase>("idle");
   const downloaded = ref<api.DownloadedUpdate | null>(null);
@@ -256,7 +259,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   // `isUpdateIgnored` is only a version comparison, so it also matches once the user
   // has upgraded past the ignored version; require a release that is actually on offer.
   const ignoredReleaseVersion = computed(() => (updateDownloaded.value || updateReady.value || updateInfo.value?.update_available !== true || !isUpdateIgnored(updateInfo.value, settingsStore.editorSettings.ignoredUpdateVersion) ? "" : (settingsStore.editorSettings.ignoredUpdateVersion ?? "")));
-  const latestReleaseUrl = "https://github.com/t8y2/dbx/releases/latest";
+  const latestReleaseUrl = MILIERX_RELEASES_URL;
   let generation = 0;
   let activeDownload: Promise<void> | undefined;
   let ownedDownloadAttemptId: string | undefined;

@@ -3,6 +3,7 @@ import { blockingDesktopAiRunsForUpdate } from "@/lib/ai/desktopAiRunRegistry";
 import { setupUpdatePreparation, prepareUpdateWithDraftRecovery, isUpdatePreparationActive, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { describeConfigUpdateBlock, type UpdateBlockingConfigState, type UpdateConfigTranslator } from "@/lib/app/updatePreparationSurfaces";
 import { allowsNativeContextMenu } from "@/lib/app/nativeContextMenu";
+import { MILIERX_REPOSITORY_URL } from "@/lib/app/projectLinks";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, provide } from "vue";
 import { MCP_CALL_HISTORY_OPEN_EVENT, type McpCallHistoryRequest } from "@/lib/mcp/mcpCallHistory";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -27,6 +28,12 @@ import McpSqlApprovalDialog from "@/components/mcp/McpSqlApprovalDialog.vue";
 import DetachedTabHeader from "@/components/layout/DetachedTabHeader.vue";
 import WelcomeScreen from "@/components/layout/WelcomeScreen.vue";
 import RemoteWorkspace from "@/components/remote/RemoteWorkspace.vue";
+import RemoteAiAssistant from "@/components/remote/RemoteAiAssistant.vue";
+import RemoteMcpPanel from "@/components/remote/RemoteMcpPanel.vue";
+import type { RemoteSessionContext } from "@/lib/remote/context";
+const remoteWorkspaceRef = ref<InstanceType<typeof RemoteWorkspace> | null>(null);
+const remoteContext = ref<RemoteSessionContext | null>(null);
+const showRemoteMcp = ref(false);
 import AutomaticDriverInstallDialog from "@/components/connection/AutomaticDriverInstallDialog.vue";
 import { ensureAutomaticJdbcRuntime } from "@/lib/database/automaticJdbcRuntime";
 import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
@@ -646,11 +653,13 @@ function moveSqlFilesDock() {
   else showLeftSqlFilesDock.value = false;
 }
 function openBookmarksPanel() {
+  milierxSurface.value = "database";
   sqlFilesDockTab.value = "bookmarks";
   isZenMode.value = false;
   setSqlFilesDockOpen(true);
 }
 function toggleSqlFilesPanel() {
+  milierxSurface.value = "database";
   const visible = sqlFilesDockOpen.value && (!sqlFilesDockOnLeft.value || sidebarOpen.value);
   const wasViewingBookmarks = sqlFilesDockTab.value === "bookmarks";
   sqlFilesDockTab.value = "files";
@@ -1604,6 +1613,7 @@ function toggleTabBarCollapsed() {
 }
 
 function openSettings(initialTab = "appearance", initialSection?: string) {
+  milierxSurface.value = "database";
   settingsInitialTab.value = initialTab;
   settingsInitialSection.value = initialSection;
   settingsNavigationRequestId.value += 1;
@@ -1672,6 +1682,7 @@ async function openImmediateSync() {
 type MainContentSurface = "query" | "settings" | "driverStore" | "pluginCenter";
 
 function activateMainContentSurface(surface: MainContentSurface) {
+  milierxSurface.value = "database";
   if (showWebSidebarOverlay.value) setSidebarOpen(false);
   settingsStore.settingsPageActive = surface === "settings";
   driverStoreActive.value = surface === "driverStore";
@@ -1689,11 +1700,13 @@ watch(
 );
 
 function activateSettingsPage() {
+  milierxSurface.value = "database";
   settingsPageTabOpen.value = true;
   activateMainContentSurface("settings");
 }
 
 function activateQuerySurface() {
+  milierxSurface.value = "database";
   activateMainContentSurface("query");
 }
 
@@ -2322,7 +2335,8 @@ function applyRightSidebarPanelState(next: RightSidebarPanelState) {
 }
 
 function setRightSidebarPanelOpen(panelId: RightSidebarPanelId, open: boolean) {
-  if (open && isSpecialPageActive.value) {
+  if (open) showRemoteMcp.value = false;
+  if (open && isSpecialPageActive.value && milierxSurface.value === "database") {
     activateQuerySurface();
   }
   if ((panelId === "history" && !open) || (panelId !== "history" && open)) isHistoryPanelMaximized.value = false;
@@ -2348,7 +2362,32 @@ function setRightSidebarPanelOpen(panelId: RightSidebarPanelId, open: boolean) {
 }
 
 function toggleRightSidebarPanel(panelId: RightSidebarPanelId) {
+  showRemoteMcp.value = false;
   setRightSidebarPanelOpen(panelId, !rightSidebarPanelRefs[panelId].value);
+}
+
+function openRemoteAi() {
+  showRemoteMcp.value = false;
+  openRightSidebarPanel("ai");
+}
+
+function openSurfaceMcp() {
+  if (milierxSurface.value === "remote") {
+    showRemoteMcp.value = !showRemoteMcp.value;
+    if (showRemoteMcp.value) {
+      for (const panelId of RIGHT_SIDEBAR_PANEL_IDS) closeRightSidebarPanel(panelId);
+    }
+  } else openSettings("mcp");
+}
+
+function toolbarNewConnection() {
+  if (milierxSurface.value === "remote") remoteWorkspaceRef.value?.newHost();
+  else showConnectionDialog.value = true;
+}
+
+function toolbarNewQuery() {
+  if (milierxSurface.value === "remote") remoteWorkspaceRef.value?.newTerminal();
+  else newQuery({ preferredSource: lastFocusedSidebarSurface.value ? "sidebar" : undefined });
 }
 
 function openRightSidebarPanel(panelId: RightSidebarPanelId) {
@@ -4093,7 +4132,7 @@ function changeActiveSchema(tabId: string, schema: string | undefined) {
 }
 
 function openGitHub() {
-  openUrl("https://github.com/t8y2/dbx");
+  openUrl(MILIERX_REPOSITORY_URL);
 }
 function openMcpGuide() {
   openUrl("https://dbxio.com/cn/docs/mcp");
@@ -5148,7 +5187,23 @@ function handleVimDbxAppAction(event: Event) {
 }
 
 async function handleKeydown(e: KeyboardEvent) {
-  if (milierxSurface.value === "remote") return;
+  if (milierxSurface.value === "remote") {
+    if (e.defaultPrevented || e.isComposing) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest('[role="dialog"], [role="alertdialog"]') || isShortcutEditingTarget(target)) return;
+    const remoteShortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
+    if (isOpenSettingsShortcut(e, remoteShortcuts)) {
+      e.preventDefault();
+      openSettings();
+    } else if (isToggleAiPanelShortcut(e, remoteShortcuts)) {
+      e.preventDefault();
+      toggleRightSidebarPanel("ai");
+    } else if (isNewQueryShortcut(e, remoteShortcuts)) {
+      e.preventDefault();
+      remoteWorkspaceRef.value?.newTerminal();
+    }
+    return;
+  }
   if (isQuitPrepared.value) {
     e.preventDefault();
     return;
@@ -5940,6 +5995,7 @@ watch(
           v-if="!isDetachedWindowContext"
           :is-dark="isDark"
           :theme-mode="themeMode"
+          :workspace-mode="milierxSurface"
           :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
           :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
           :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
@@ -5965,13 +6021,13 @@ watch(
           :agent-driver-update-count="showDriverStoreUpdateBadge"
           :has-mcp-update-available="showMcpSettingsUpdateBadge"
           :has-connections="connectionStore.connections.length > 0"
-          :can-new-query="canCreateNewQuery"
+          :can-new-query="milierxSurface === 'remote' ? isDesktop : canCreateNewQuery"
           :has-sql-file-connections="hasSqlFileConnections"
           :immediate-syncing="immediateSyncing"
           :show-logout="!isDesktop && needsAuth"
-          @new-connection="showConnectionDialog = true"
+          @new-connection="toolbarNewConnection"
           @expand-sidebar="setSidebarOpen(true)"
-          @new-query="newQuery({ preferredSource: lastFocusedSidebarSurface ? 'sidebar' : undefined })"
+          @new-query="toolbarNewQuery"
           @set-theme-mode="setThemeMode"
           @toggle-ai="toggleRightSidebarPanel('ai')"
           @toggle-history="toggleRightSidebarPanel('history')"
@@ -5990,7 +6046,7 @@ watch(
           @open-schema-diff="dialogs.showSchemaDiffDialog.value = true"
           @open-data-compare="dialogs.showDataCompareDialog.value = true"
           @open-backups="openSettings('backups')"
-          @open-mcp-settings="openSettings('mcp')"
+          @open-mcp-settings="openSurfaceMcp"
           @focus-workspace-window="tabWindowTransfer.focusWorkspaceWindow"
           @refresh-workspace-windows="tabWindowTransfer.refreshOtherTabWindows"
           @consolidate-workspace-windows="tabWindowTransfer.consolidateWorkspaceWindows"
@@ -6003,8 +6059,19 @@ watch(
           <button type="button" class="rounded-md px-4 py-1.5 text-xs font-medium transition-colors" :class="milierxSurface === 'remote' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'" @click="milierxSurface = 'remote'">主机与终端</button>
           <span class="ml-auto text-[10px] tracking-wide text-muted-foreground">MilierX · 数据库 / SSH / SFTP</span>
         </nav>
-        <RemoteWorkspace v-if="!isDetachedWindowContext" v-show="milierxSurface === 'remote'" :active="milierxSurface === 'remote'" class="min-h-0 flex-1" @database="milierxSurface = 'database'" />
-        <div v-show="milierxSurface === 'database' || isDetachedWindowContext" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
+        <div data-workspace-layout class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
+          <RemoteWorkspace
+            v-if="!isDetachedWindowContext"
+            ref="remoteWorkspaceRef"
+            v-show="milierxSurface === 'remote'"
+            :active="milierxSurface === 'remote'"
+            class="min-h-0 min-w-0 flex-1"
+            @database="milierxSurface = 'database'"
+            @context="remoteContext = $event"
+            @ai="openRemoteAi"
+            @mcp="openSurfaceMcp"
+          />
+          <RemoteMcpPanel v-if="!isDetachedWindowContext && showRemoteMcp" v-show="milierxSurface === 'remote'" :context="remoteContext" :active="milierxSurface === 'remote'" class="w-[360px] max-w-[45vw] shrink-0" @close="showRemoteMcp = false" @settings="openSettings('mcp')" />
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
           <SidebarReveal
@@ -6014,7 +6081,7 @@ watch(
             :overlay-pinned="narrowWebLayout"
             :hover-enabled="!narrowWebLayout && settingsStore.editorSettings.sidebarHoverEnabled"
             :hover-delay="settingsStore.editorSettings.sidebarHoverDelay"
-            :enabled="!isZenMode"
+            :enabled="milierxSurface === 'database' && !isZenMode"
             :classic-layout="isClassicLayout"
           >
             <div class="flex h-full min-h-0 flex-col">
@@ -6043,7 +6110,7 @@ watch(
           <div
             data-editor-content
             :inert="showWebSidebarOverlay"
-            v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
+            v-show="(milierxSurface === 'database' || isDetachedWindowContext) && (isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode)"
             :class="isDetachedWindowContext ? 'flex-1 min-w-0 overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-0 overflow-hidden' : 'flex-1 min-w-0 overflow-hidden dbx-panel bg-background'"
             @mousedown="rememberEditorContentSurface"
             @focusin="rememberEditorContentSurface"
@@ -6353,11 +6420,13 @@ watch(
 
           <div
             v-if="showAiPanel"
-            v-show="!isSpecialPageActive && !isHistoryPanelMaximized && !isZenMode"
+            v-show="milierxSurface === 'remote' || (!isSpecialPageActive && !isHistoryPanelMaximized && !isZenMode)"
             :class="[isClassicLayout ? 'h-full relative z-30 isolate bg-background' : 'h-full relative z-30 isolate dbx-panel bg-background', isAiPanelMaximized ? 'min-w-0 flex-1' : 'min-w-[240px] max-w-full']"
             :style="isAiPanelMaximized ? {} : { width: aiPanelWidth + 'px' }"
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('ai')">
+              <RemoteAiAssistant v-if="aiPanelReady" v-show="milierxSurface === 'remote'" :context="remoteContext" :active="milierxSurface === 'remote' && showAiPanel" @close="closeRightSidebarPanel('ai')" @settings="openAiSettings" @mcp="openSurfaceMcp" />
+              <div v-show="milierxSurface === 'database' || isDetachedWindowContext" class="h-full min-h-0">
               <AiAssistant
                 v-if="aiPanelReady"
                 ref="aiAssistantRef"
@@ -6376,13 +6445,14 @@ watch(
                 @open-settings="openAiSettings"
                 @close="closeRightSidebarPanel('ai')"
               />
+              </div>
             </div>
             <div v-if="!isAiPanelMaximized" class="panel-resize-handle panel-resize-handle--left" @pointerdown="startAiPanelResize" />
           </div>
 
           <div
             v-if="!isDetachedWindowContext && showHistory"
-            v-show="!isSpecialPageActive && !isAiPanelMaximized && !isZenMode"
+            v-show="milierxSurface === 'remote' || (!isSpecialPageActive && !isAiPanelMaximized && !isZenMode)"
             :class="[isClassicLayout ? 'h-full relative z-30 isolate bg-background' : 'h-full relative z-30 isolate dbx-panel bg-background', isHistoryPanelMaximized ? 'min-w-0 flex-1' : 'min-w-[240px] max-w-full']"
             :style="isHistoryPanelMaximized ? {} : { width: historyWidth + 'px', maxWidth: 'calc(100% - 240px)' }"
           >
@@ -6406,7 +6476,7 @@ watch(
 
           <div
             v-if="!isDetachedWindowContext && showSqlLibraryPanel"
-            v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
+            v-show="milierxSurface === 'remote' || (!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode)"
             :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlLibraryWidth + 'px' }"
           >
@@ -6420,7 +6490,7 @@ watch(
 
           <div
             v-if="!isDetachedWindowContext"
-            v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
+            v-show="milierxSurface === 'database' && showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
             :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >

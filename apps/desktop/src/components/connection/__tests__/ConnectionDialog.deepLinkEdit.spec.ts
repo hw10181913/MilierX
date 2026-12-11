@@ -67,8 +67,13 @@ const { store, settings, backend, actualStoreHolder } = vi.hoisted(() => ({
     listSshConfigHosts: vi.fn(),
     listInstalledAgents: vi.fn(),
     listInstalledAgentsLocal: vi.fn(),
+    installAgent: vi.fn(),
+    prepareJdbcRuntime: vi.fn(),
+    jdbcPluginStatus: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
     loadConnections: vi.fn().mockResolvedValue([]),
+    loadSchemaCache: vi.fn().mockResolvedValue(null),
+    deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
     saveConnections: vi.fn().mockResolvedValue(undefined),
     loadEditorSettings: vi.fn().mockResolvedValue(null),
     loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
@@ -200,7 +205,10 @@ function savedConnection(overrides: Partial<ConnectionConfig> = {}): ConnectionC
 }
 
 async function settle() {
-  for (let i = 0; i < 8; i++) await nextTick();
+  // Driver preparation adds resolved-promise work before saving. Flush that
+  // boundary and Vue's updates without depending on a fixed nextTick count.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await nextTick();
 }
 
 async function mountDialog(config: ConnectionConfig, prefill: string | ConnectionEditPrefill = "", initiallyOpen = true) {
@@ -256,6 +264,14 @@ beforeEach(() => {
   i18n.global.locale.value = "en";
   settings.editorSettings.deepLinkConnectionConfirmMode = "always";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
+  // These cases verify connection fields/confirmation, not package downloads.
+  // Keep driver preparation local while retaining its asynchronous save boundary.
+  backend.installAgent.mockResolvedValue(undefined);
+  backend.prepareJdbcRuntime.mockResolvedValue(undefined);
+  backend.jdbcPluginStatus.mockResolvedValue({ installed: true, compatible: true });
+  // The two real-store cases invalidate local metadata after an edit.
+  backend.loadSchemaCache.mockResolvedValue(null);
+  backend.deleteSchemaCachePrefix.mockResolvedValue(undefined);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
   store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);

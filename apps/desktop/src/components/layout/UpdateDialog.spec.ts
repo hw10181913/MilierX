@@ -663,7 +663,7 @@ describe("UpdateDialog older versions", () => {
     historyButton("Open Release")?.click();
     await flushDialog();
 
-    expect(updateMocks.openExternal).toHaveBeenCalledWith("https://github.com/t8y2/dbx/releases/tag/v0.5.59");
+    expect(updateMocks.openExternal).toHaveBeenCalledWith("https://github.com/hw10181913/MilierX/releases/tag/v0.5.59");
   });
 
   it("keeps the history collapsed until the user expands it", async () => {
@@ -976,7 +976,7 @@ describe("UpdateDialog aggregate update center", () => {
       updateInfo: { current_version: "0.5.60", latest_version: "0.5.61", update_available: false, portable_mode: false, manual_update_only: false, release_name: "v0.5.61", release_url: "https://github.com/t8y2/dbx/releases/tag/v0.5.61", release_notes: "" },
     });
 
-    expect(document.body.textContent).toContain("DBX 0.5.61 is ignored.");
+    expect(document.body.textContent).toContain("MilierX 0.5.61 is ignored.");
     expect(document.body.textContent).not.toContain("up to date");
 
     document.querySelector<HTMLButtonElement>("[data-update-restore-ignored]")!.click();

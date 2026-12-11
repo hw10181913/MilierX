@@ -556,6 +556,11 @@ pub trait DbxBackend: Send + Sync {
         let _ = (path, body);
         Err(DBX_NOT_RUNNING_MESSAGE.to_string())
     }
+    /// Desktop-owned, explicitly shared terminal sessions; unavailable in Web backends.
+    async fn remote_workspace_call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let _ = (tool, arguments);
+        Err("MilierX desktop remote workspace is unavailable for this MCP backend.".into())
+    }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
         Err("SQL_BLOCKED: Desktop approval is unavailable for this MCP backend.".to_string())
@@ -1969,6 +1974,34 @@ impl DbxBackend for LocalBackend {
     ) -> Result<bool, String> {
         let database = if database.trim().is_empty() { None } else { Some(database) };
         self.state.close_client_session_pool(connection_id, database, client_session_id).await
+    }
+
+    async fn remote_workspace_call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        if !crate::remote_tools::is_remote_tool(tool) {
+            return Err("Unknown MilierX remote tool".into());
+        }
+        let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
+            .await
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
+        let port: u16 = port.trim().parse().map_err(|_| "Invalid MilierX desktop bridge port")?;
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(100))
+            .build()
+            .map_err(|error| error.to_string())?
+            .post(format!("http://127.0.0.1:{port}/milierx/remote-tool"))
+            .json(&json!({"tool":tool,"arguments":arguments}))
+            .send()
+            .await
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
+        let status = response.status();
+        let body: Value =
+            response.json().await.map_err(|error| format!("Invalid remote workspace response: {error}"))?;
+        if status.is_success() {
+            Ok(body)
+        } else {
+            Err(body["error"].as_str().unwrap_or("MilierX remote workspace request failed").to_string())
+        }
     }
 
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {

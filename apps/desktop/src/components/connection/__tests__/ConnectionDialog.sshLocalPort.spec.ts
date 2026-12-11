@@ -50,7 +50,9 @@ const { store, settings, backend } = vi.hoisted(() => ({
     listJdbcMavenBundles: vi.fn(),
     listJdbcLocalBundles: vi.fn(),
     listSshConfigHosts: vi.fn(),
+    listInstalledAgents: vi.fn(),
     listInstalledAgentsLocal: vi.fn(),
+    installAgent: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
   },
 }));
@@ -176,7 +178,9 @@ function pluginConnection(layers: TransportLayerConfig[]): ConnectionConfig {
 }
 
 async function settle() {
-  for (let i = 0; i < 8; i++) await nextTick();
+  // Let the mocked SSH driver preparation settle before inspecting saved layers.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await nextTick();
 }
 
 async function mountDialog(config: ConnectionConfig) {
@@ -228,6 +232,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
+  backend.installAgent.mockResolvedValue(undefined);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
   store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);

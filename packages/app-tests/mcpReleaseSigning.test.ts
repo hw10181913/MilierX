@@ -1,12 +1,58 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import { mcpIdentifier, mcpRequirement, signMcp, verifyMcp } from "../../.github/scripts/sign-mcp-macos.mjs";
+
+// Windows does not launch Unix shebang files. Run only these generated test
+// executables through Node, leaving the production signing commands intact.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const { existsSync: fileExists } = await import("node:fs");
+  return {
+    ...actual,
+    spawn(executable: string, args: readonly string[], options: import("node:child_process").SpawnOptions) {
+      if (process.platform === "win32" && /[\\/](security|codesign)$/.test(executable) && fileExists(`${executable}.mjs`)) {
+        return actual.spawn(process.execPath, [`${executable}.mjs`, ...args], options);
+      }
+      return actual.spawn(executable, args, options);
+    },
+  };
+});
+
+const windows = process.platform === "win32";
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+const posixPath = (value: string) => windows ? value.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_match, drive) => `/${drive.toLowerCase()}`) : value;
+const nativeToolPaths = new Map<string, string>();
+
+function windowsExecutable(name: string): string {
+  const cached = nativeToolPaths.get(name);
+  if (cached) return cached;
+  const result = spawnSync("where.exe", [name], { encoding: "utf8" });
+  let executable = result.status === 0 ? result.stdout?.trim().split(/\r?\n/).find(Boolean) : undefined;
+  // Desktop shells may configure developer tools in their profile without
+  // adding those locations to the environment inherited by Node.
+  for (const shell of ["pwsh.exe", "powershell.exe"]) {
+    if (executable) break;
+    const lookup = spawnSync(shell, ["-NoLogo", "-Command", `(Get-Command ${name.replace(/\.exe$/, "")} -ErrorAction Stop).Source`], { encoding: "utf8" });
+    if (lookup.status === 0) executable = lookup.stdout.trim().split(/\r?\n/).find(Boolean);
+  }
+  assert.ok(executable, `${name} is required for the Windows POSIX workflow fixtures`);
+  nativeToolPaths.set(name, executable);
+  return executable;
+}
+
+function writeFixtureTool(path: string, source: string, interpreter = process.execPath) {
+  if (!windows) return writeFileSync(path, source, { mode: 0o755 });
+  const script = `${path}${interpreter === process.execPath ? ".mjs" : ".py"}`;
+  writeFileSync(script, source);
+  writeFileSync(path, `#!/bin/sh\nexec ${shellQuote(interpreter.replaceAll("\\", "/"))} ${shellQuote(script.replaceAll("\\", "/"))} "$@"\n`, { mode: 0o755 });
+}
 
 const workflow = parse(readFileSync(".github/workflows/mcp-release.yml", "utf8"));
 
@@ -41,7 +87,10 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function fixture(config = {}) {
-  const root = mkdtempSync(join(tmpdir(), "mcp-signing-test-"));
+  // Keep native Git Bash filesystem operations inside the writable checkout.
+  const parent = windows ? resolve(".cache/test-fixtures") : tmpdir();
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(realpathSync.native(parent), "mcp-signing-test-"));
   roots.push(root);
   const binary = join(root, "dbx-mcp");
   writeFileSync(binary, "first build");
@@ -55,7 +104,7 @@ function fixture(config = {}) {
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 const args = process.argv.slice(2);
-const security = process.argv[1].endsWith('/security');
+const security = process.argv[1].endsWith('security') || process.argv[1].endsWith('security.mjs');
 const config = JSON.parse(readFileSync(${JSON.stringify(settings)}, 'utf8'));
 const state = ${JSON.stringify(state)};
 const op = security ? args[0] : args.includes('--sign') ? 'sign' : args[0];
@@ -99,9 +148,9 @@ if (security) {
   }
 }
 `;
-  for (const tool of ["security", "codesign"]) writeFileSync(join(root, tool), source, { mode: 0o755 });
+  for (const tool of ["security", "codesign"]) writeFixtureTool(join(root, tool), source);
   const options = {
-    platform: "darwin", security: join(root, "security"), codesign: join(root, "codesign"),
+    platform: "darwin", security: join(root, "security").replaceAll("\\", "/"), codesign: join(root, "codesign").replaceAll("\\", "/"),
     env: { RUNNER_TEMP: root, APPLE_TEAM_ID: "ABCDE12345", APPLE_CERTIFICATE: Buffer.from("fixture certificate").toString("base64"),
       APPLE_CERTIFICATE_PASSWORD: "fixture password", APPLE_SIGNING_IDENTITY: "Developer ID Application: DBX (ABCDE12345)" },
   };
@@ -142,7 +191,7 @@ test("imports only into an isolated keychain, signs and verifies in order, then 
   assert.ok(verify.includes("--strict") && verify.includes("--all-architectures"));
   assert.equal(verify[verify.indexOf("-R") + 1], `=${mcpRequirement("ABCDE12345")}`);
   assert.deepEqual(commands.at(-2).args.slice(4), scenario.original);
-  assert.match(commands.at(-1).args[1], /dbx-mcp-signing-.*\/signing.keychain-db$/);
+  assert.match(commands.at(-1).args[1], /dbx-mcp-signing-.*[\\/]signing.keychain-db$/);
 });
 
 test("distinct builds and renewed certificates keep the same signer-constrained requirement", async () => {
@@ -224,9 +273,21 @@ function workflowFixture(scenario, config: { existing?: boolean; corrupt?: boole
   const mocks = join(scenario.root, "tools");
   mkdirSync(mocks);
   const npmLog = join(scenario.root, "npm.jsonl");
-  writeFileSync(join(mocks, "node"), `#!${process.execPath}
+  writeFixtureTool(join(mocks, "node"), `#!${process.execPath}
 import { spawnSync } from 'node:child_process';
-import { signMcp, verifyMcp } from ${JSON.stringify(pathToFileURL(resolve(".github/scripts/sign-mcp-macos.mjs")).href)};
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+if (${windows}) {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = (executable, args, options) => {
+    if (${JSON.stringify([scenario.options.security, scenario.options.codesign])}.includes(executable)) {
+      return spawn(${JSON.stringify(process.execPath)}, [executable + '.mjs', ...args], options);
+    }
+    return spawn(executable, args, options);
+  };
+  syncBuiltinESMExports();
+}
+const { signMcp, verifyMcp } = await import(${JSON.stringify(pathToFileURL(resolve(".github/scripts/sign-mcp-macos.mjs")).href)});
 const args = process.argv.slice(2);
 if (args[0] === '.github/scripts/sign-mcp-macos.mjs') {
   try { await (args[1] === 'sign' ? signMcp : verifyMcp)(args[2], ${JSON.stringify(scenario.options)}); }
@@ -235,8 +296,8 @@ if (args[0] === '.github/scripts/sign-mcp-macos.mjs') {
   const child = spawnSync(${JSON.stringify(process.execPath)}, args, { stdio: 'inherit' });
   process.exitCode = child.status ?? 1;
 }
-`, { mode: 0o755 });
-  writeFileSync(join(mocks, "npm"), `#!${process.execPath}
+`);
+  writeFixtureTool(join(mocks, "npm"), `#!${process.execPath}
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -255,28 +316,38 @@ if (args[0] === 'pack') {
   if (${Boolean(config.corrupt)}) writeFileSync(join(bin, name), 'unsigned package');
   writeFileSync(join(staging, 'package/package.json'), '{}');
   const filename = 'mcp-fixture.tgz';
-  const result = spawnSync('tar', ['-czf', join(destination, filename), '-C', staging, 'package']);
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  const result = spawnSync(${JSON.stringify(windows ? windowsExecutable("tar.exe") : "tar")}, ['-czf', join(destination, filename), '-C', staging, 'package']);
+  if (result.status !== 0) {
+    console.error(result.stderr?.toString() || result.error?.message);
+    process.exit(result.status ?? 1);
+  }
   rmSync(staging, { recursive: true });
   console.log(JSON.stringify([{ filename }]));
 }
-`, { mode: 0o755 });
-  writeFileSync(join(mocks, "jq"), `#!${process.execPath}
+`);
+  writeFixtureTool(join(mocks, "jq"), `#!${process.execPath}
 import { readFileSync } from 'node:fs';
 console.log(JSON.parse(readFileSync(process.argv.at(-1), 'utf8'))[0].filename);
-`, { mode: 0o755 });
-  writeFileSync(join(mocks, "zip"), `#!/usr/bin/env python3
+`);
+  writeFixtureTool(join(mocks, "zip"), `#!/usr/bin/env python3
 import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[2], 'w') as archive:
     archive.write(sys.argv[3], os.path.basename(sys.argv[3]))
+`, windows ? windowsExecutable("python.exe") : "python3");
+  if (windows) {
+    writeFileSync(join(mocks, "shasum"), `#!/bin/sh
+test "$1" = -a && test "$2" = 256 || exit 1
+shift 2
+exec sha256sum "$@"
 `, { mode: 0o755 });
+  }
   return {
     run: (script, leg = { target: "aarch64-apple-darwin", "package-dir": "mcp-darwin-arm64", "package-name": "@dbx-app/mcp-darwin-arm64", binary: "dbx-mcp", os: "macOS" }) => {
       const expanded = script.replace(/\$\{\{ matrix\.([^ }]+) \}\}/g, (_expression, key) => leg[key]).replaceAll("${{ runner.os }}", leg.os);
-      const mockPath = `${mocks}:/usr/bin:/bin`;
-      const isolatedScript = `export PATH=${JSON.stringify(mockPath)}\n[[ "$(command -v npm)" == ${JSON.stringify(join(mocks, "npm"))} ]]\n[[ "$(command -v node)" == ${JSON.stringify(join(mocks, "node"))} ]]\n${expanded}`;
-      return spawnSync("/bin/bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", isolatedScript], {
-        cwd: scenario.root, encoding: "utf8", env: { PATH: mockPath, HOME: scenario.root, TMPDIR: scenario.root, RUNNER_TEMP: scenario.root, VERSION: "0.4.104" },
+      const mockPath = `${posixPath(mocks)}:/usr/bin:/bin`;
+      const isolatedScript = `export PATH=${JSON.stringify(mockPath)}\n[[ "$(command -v npm)" == ${JSON.stringify(posixPath(join(mocks, "npm")))} ]]\n[[ "$(command -v node)" == ${JSON.stringify(posixPath(join(mocks, "node")))} ]]\n${expanded}`;
+      return spawnSync(windows ? windowsExecutable("bash.exe") : "/bin/bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", isolatedScript], {
+        cwd: scenario.root, encoding: "utf8", env: { PATH: mockPath, HOME: posixPath(scenario.root), TMPDIR: posixPath(scenario.root), RUNNER_TEMP: scenario.root, VERSION: "0.4.104" },
       });
     },
     npmCommands: () => existsSync(npmLog) ? readFileSync(npmLog, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
@@ -294,7 +365,7 @@ test.each(["arm64", "x64"])("macOS %s workflow stages and publishes the exact si
   const steps = workflow.jobs["publish-mcp-platforms"].steps;
   for (const name of ["Sign macOS MCP binary", "Stage platform package", "Publish platform package"]) {
     const result = workflowScenario.run(steps.find((step) => step.name === name).run, leg);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   }
   assert.deepEqual(readFileSync(join(release, leg.binary)), readFileSync(join(scenario.root, "packages", leg["package-dir"], "bin", leg.binary)));
   const publish = workflowScenario.npmCommands().find((args) => args[0] === "publish");
@@ -347,7 +418,7 @@ test.each(["Linux", "Windows"])("%s npm publication keeps its existing path with
   const workflowScenario = workflowFixture(scenario);
   const result = workflowScenario.run(workflow.jobs["publish-mcp-platforms"].steps.find((step) => step.name === "Publish platform package").run,
     { target: "unused", "package-dir": "mcp-fixture", "package-name": "@dbx-app/mcp-fixture", binary: "dbx-mcp", os });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   assert.deepEqual(workflowScenario.npmCommands().at(-1), ["publish", "./packages/mcp-fixture", "--access", "public", "--provenance"]);
   assert.deepEqual(scenario.commands(), []);
 });
@@ -364,9 +435,13 @@ test("standalone archive workflow preserves npm signatures and produces Homebrew
     assert.equal(binary.status, 0);
     assert.deepEqual(binary.stdout, readFileSync(scenario.binary));
   }
-  assert.equal(readFileSync(join(scenario.root, "release-assets/SHA256SUMS"), "utf8").trim().split("\n").length, 6);
-  const sums = spawnSync("shasum", ["-a", "256", "-c", "SHA256SUMS"], { cwd: join(scenario.root, "release-assets"), encoding: "utf8" });
-  assert.equal(sums.status, 0, sums.stderr);
+  const sums = readFileSync(join(scenario.root, "release-assets/SHA256SUMS"), "utf8").trim().split("\n");
+  assert.equal(sums.length, 6);
+  for (const line of sums) {
+    const [, expected, name] = line.match(/^([a-f0-9]{64})\s+\*?(.+)$/) ?? [];
+    assert.ok(expected && name, `Invalid checksum line: ${line}`);
+    assert.equal(createHash("sha256").update(readFileSync(join(scenario.root, "release-assets", name))).digest("hex"), expected);
+  }
 });
 
 test("interruption waits for the signing command to stop and restores the keychain search list", async () => {

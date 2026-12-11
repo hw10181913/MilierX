@@ -9,6 +9,7 @@ pub mod http_auth;
 pub mod paths;
 pub mod plugin_tools;
 pub mod products;
+pub mod remote_tools;
 pub mod runtime;
 pub mod server;
 pub mod session;

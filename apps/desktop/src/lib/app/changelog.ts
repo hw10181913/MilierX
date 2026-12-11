@@ -1,3 +1,5 @@
+import { MILIERX_RELEASES_URL } from "@/lib/app/projectLinks";
+
 export type ChangelogItem = {
   title: string;
   desc: string;
@@ -79,8 +81,11 @@ export function changelogWebsiteUrl(lang: ChangelogLang): string {
   return `https://dbxio.com/${lang}/changelog`;
 }
 
-export function changelogReleaseUrl(tag: string): string {
-  return `https://github.com/t8y2/dbx/releases/tag/${encodeURIComponent(tag)}`;
+export function changelogReleaseUrl(_tag: string): string {
+  // The retained upstream feed has DBX tags that do not exist in MilierX.
+  // The product's GitHub entry opens its actual release list instead of
+  // inventing matching MilierX release tags.
+  return MILIERX_RELEASES_URL;
 }
 
 /**

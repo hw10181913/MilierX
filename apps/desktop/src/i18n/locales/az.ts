@@ -9322,6 +9322,8 @@ export default withEnglishFallback({
       full: "Yüksək risk",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Hostlar və terminallar", description: "İcazə verilmiş terminal çıxışını oxuyun və hər əmri ayrıca təsdiqləyərək göndərin." },
+      milierxSftp: { title: "Host faylları", description: "İcazə verilmiş SSH sessiyalarında SFTP qovluqlarına baxın." },
       coreDiscovery: { title: "Kəşf və kontekst", description: "Bağlantıları və verilənlər bazalarını siyahılayın, model üçün sxem kontekstini alın." },
       sqlQuery: { title: "SQL sorğusu", description: "Sorğuları və skriptləri icra edin. Hər ifadənin riski hər çağırışda təsnif edilir." },
       sqlSession: { title: "Sessiyalar və tranzaksiyalar", description: "Çağırışlar arasında eyni sessiyanı saxlayın və tranzaksiyaları idarə edin." },

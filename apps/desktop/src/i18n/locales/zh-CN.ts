@@ -12543,6 +12543,8 @@ export default withEnglishFallback({
       full: "高危",
     },
     mcpToolset: {
+      milierxTerminal: { title: "主机与终端", description: "访问已授权的活动终端、读取新输出，并逐次确认发送命令。" },
+      milierxSftp: { title: "主机文件", description: "浏览已授权 SSH 会话的 SFTP 目录。" },
       coreDiscovery: { title: "发现与上下文", description: "列出连接和数据库，为模型获取 Schema 上下文。" },
       sqlQuery: { title: "SQL 查询", description: "执行查询和脚本，每条语句的风险逐次判定。" },
       sqlSession: { title: "会话与事务", description: "跨调用固定会话，并控制事务。" },

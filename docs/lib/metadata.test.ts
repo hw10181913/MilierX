@@ -16,8 +16,8 @@ test("locale replacement respects complete route segments", () => {
   assert.equal(metadata.alternates?.languages?.["zh-CN"], "https://dbxio.com/english");
 });
 
-test("default social cards reuse the same artwork as both README headers", () => {
-  for (const file of ["README.md", "README.zh-CN.md"]) {
+test("upstream social cards reuse the artwork preserved in both upstream READMEs", () => {
+  for (const file of ["README.dbx-upstream.md", "README.zh-CN.md"]) {
     const readme = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
     assert.equal(readme.match(/<img\s+src="([^"]+)"/)?.[1], DEFAULT_OG_IMAGE);
   }

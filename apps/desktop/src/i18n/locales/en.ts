@@ -12584,6 +12584,8 @@ export default {
       full: "High risk",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Hosts and terminals", description: "Read authorized terminal output and send commands with individual confirmation." },
+      milierxSftp: { title: "Host files", description: "Browse SFTP directories in authorized SSH sessions." },
       coreDiscovery: { title: "Discovery & context", description: "List connections and databases, and fetch schema context for the model." },
       sqlQuery: { title: "SQL query", description: "Run queries and scripts. Each statement's risk is classified per call." },
       sqlSession: { title: "Sessions & transactions", description: "Pin a session across calls and control transactions." },

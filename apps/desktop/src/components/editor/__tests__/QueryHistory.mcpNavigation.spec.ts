@@ -87,6 +87,8 @@ function mountShell() {
     transitionRightSidebarPanels,
     settingsStore,
     isSpecialPageActive,
+    showRemoteMcp: ref(false),
+    milierxSurface: ref("database"),
     activateQuerySurface: () => {
       isSpecialPageActive.value = false;
     },

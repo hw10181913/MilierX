@@ -41,6 +41,7 @@ const { store, settings, backend, platformState } = vi.hoisted(() => ({
     listJdbcLocalBundles: vi.fn(),
     listSshConfigHosts: vi.fn(),
     listInstalledAgentsLocal: vi.fn(),
+    installAgent: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
   },
   platformState: { windows: true, desktop: true },
@@ -162,7 +163,9 @@ function sqlServerConnection(overrides: Partial<ConnectionConfig> = {}): Connect
 }
 
 async function settle() {
-  for (let i = 0; i < 8; i++) await nextTick();
+  // Flush preparation promises before observing the saved authentication fields.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await nextTick();
 }
 
 async function mountDialog(config: ConnectionConfig) {
@@ -199,6 +202,7 @@ beforeEach(() => {
   platformState.desktop = true;
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
+  backend.installAgent.mockResolvedValue(undefined);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
 });
 

@@ -10151,6 +10151,8 @@ export default withEnglishFallback({
       full: "Risiko tinggi",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Host dan terminal", description: "Baca keluaran terminal yang diizinkan dan kirim perintah dengan konfirmasi untuk setiap perintah." },
+      milierxSftp: { title: "Berkas host", description: "Jelajahi direktori SFTP dalam sesi SSH yang diizinkan." },
       coreDiscovery: { title: "Penemuan & konteks", description: "Tampilkan koneksi dan basis data, serta ambil konteks skema untuk model." },
       sqlQuery: { title: "Kueri SQL", description: "Jalankan kueri dan skrip. Risiko setiap pernyataan diklasifikasikan per panggilan." },
       sqlSession: { title: "Sesi & transaksi", description: "Pertahankan sesi antar panggilan dan kendalikan transaksi." },

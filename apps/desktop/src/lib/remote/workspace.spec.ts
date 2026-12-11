@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { base64ToBytes, bytesToBase64, readHostProfiles, remoteJoin, remoteParent, sanitizeProfile, saveHostProfiles } from "./workspace";
+import { addHostGroup, base64ToBytes, bytesToBase64, DEFAULT_HOST_GROUP, deleteHostGroup, readHostGroups, readHostProfiles, remoteJoin, remoteParent, renameHostGroup, sanitizeProfile, saveHostProfiles, saveHostWorkspace } from "./workspace";
 
 const key = "milierx.host-profiles.v1";
 const profile = { id: "host-one", host: "dev.example.test", name: "开发机", group: "开发", port: 22, username: "tester", authMethod: "password" as const, keyPath: "" };
-beforeEach(() => { localStorage.clear(); vi.restoreAllMocks(); });
+beforeEach(() => {
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
 
 describe("MilierX host metadata storage", () => {
   it("writes only connection metadata even when the form contains secrets or nested credentials", () => {
@@ -21,7 +24,13 @@ describe("MilierX host metadata storage", () => {
   });
 
   it("removes duplicate identities and strips secrets while reading older metadata", () => {
-    localStorage.setItem(key, JSON.stringify([{ ...profile, password: "legacy-secret" }, { ...profile, name: "duplicate" }]));
+    localStorage.setItem(
+      key,
+      JSON.stringify([
+        { ...profile, password: "legacy-secret" },
+        { ...profile, name: "duplicate" },
+      ]),
+    );
     expect(readHostProfiles()).toEqual([profile]);
     expect(Object.keys(readHostProfiles()[0]!)).not.toContain("password");
   });
@@ -29,11 +38,13 @@ describe("MilierX host metadata storage", () => {
   it("falls back safely for broken JSON or blocked local storage", () => {
     localStorage.setItem(key, "{broken json");
     expect(readHostProfiles()).toEqual([]);
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
     expect(readHostProfiles()).toEqual([]);
   });
 
-  it.each([0, -1, 65536, 1.2, Infinity, true, {}, "invalid"])("rejects invalid persisted port %s", port => {
+  it.each([0, -1, 65536, 1.2, Infinity, true, {}, "invalid"])("rejects invalid persisted port %s", (port) => {
     expect(() => sanitizeProfile({ ...profile, port })).toThrow();
   });
 
@@ -50,6 +61,89 @@ describe("MilierX host metadata storage", () => {
   });
 });
 
+describe("persistent host groups", () => {
+  it("migrates legacy hosts and discovers their existing groups without rewriting secrets", () => {
+    localStorage.setItem(
+      key,
+      JSON.stringify([
+        { ...profile, password: "legacy-secret" },
+        { ...profile, id: "default", group: "" },
+      ]),
+    );
+    expect(readHostGroups()).toEqual([
+      { name: DEFAULT_HOST_GROUP, collapsed: false },
+      { name: "开发", collapsed: false },
+    ]);
+    const workspace = { profiles: readHostProfiles(), groups: readHostGroups() };
+    saveHostWorkspace(workspace);
+    expect(readHostProfiles()).toEqual([profile, { ...profile, id: "default", group: DEFAULT_HOST_GROUP }]);
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("legacy-secret");
+  });
+
+  it("keeps empty groups and collapse preferences after storage reload", () => {
+    const workspace = addHostGroup({ profiles: [], groups: [] }, "生产环境");
+    saveHostWorkspace({ ...workspace, groups: workspace.groups.map((group) => ({ ...group, collapsed: true })) });
+    expect(readHostGroups()).toEqual([
+      { name: DEFAULT_HOST_GROUP, collapsed: true },
+      { name: "生产环境", collapsed: true },
+    ]);
+    expect(readHostProfiles()).toEqual([]);
+  });
+
+  it("preserves valid groups when one stored group record is corrupt", () => {
+    localStorage.setItem("milierx.host-workspace.v2", JSON.stringify({ version: 2, profiles: [profile], groups: [null, 7, { name: "", collapsed: true }, { name: "空分组", collapsed: true }] }));
+    expect(readHostGroups()).toEqual([
+      { name: DEFAULT_HOST_GROUP, collapsed: false },
+      { name: "空分组", collapsed: true },
+      { name: "开发", collapsed: false },
+    ]);
+  });
+
+  it("renames a group together with all of its hosts and preserves collapsed state", () => {
+    const workspace = renameHostGroup({ profiles: [profile], groups: [{ name: "开发", collapsed: true }] }, "开发", "测试环境");
+    saveHostWorkspace(workspace);
+    expect(readHostProfiles()[0]?.group).toBe("测试环境");
+    expect(readHostGroups()).toContainEqual({ name: "测试环境", collapsed: true });
+    expect(readHostGroups().some((group) => group.name === "开发")).toBe(false);
+  });
+
+  it("deleting a group moves hosts to the default group without removing metadata", () => {
+    saveHostWorkspace(deleteHostGroup({ profiles: [profile], groups: [{ name: "开发", collapsed: false }] }, "开发"));
+    expect(readHostProfiles()).toEqual([{ ...profile, group: DEFAULT_HOST_GROUP }]);
+    expect(readHostGroups()).toEqual([{ name: DEFAULT_HOST_GROUP, collapsed: false }]);
+  });
+
+  it("rejects duplicate, reserved and invalid group operations", () => {
+    const workspace = { profiles: [profile], groups: [{ name: "开发", collapsed: false }] };
+    expect(() => addHostGroup(workspace, " 开发 ")).toThrow("同名");
+    expect(() => addHostGroup(workspace, " ")).toThrow();
+    expect(() => addHostGroup(workspace, "坏\n分组")).toThrow();
+    expect(() => renameHostGroup(workspace, "开发", DEFAULT_HOST_GROUP)).toThrow("同名");
+    expect(() => renameHostGroup(workspace, DEFAULT_HOST_GROUP, "新名字")).toThrow("默认");
+    expect(() => deleteHostGroup(workspace, DEFAULT_HOST_GROUP)).toThrow("默认");
+    expect(workspace.profiles[0]?.group).toBe("开发");
+  });
+
+  it("keeps a group rename atomic when storage rejects the write", () => {
+    saveHostWorkspace({ profiles: [profile], groups: [{ name: "开发", collapsed: false }] });
+    const next = renameHostGroup({ profiles: readHostProfiles(), groups: readHostGroups() }, "开发", "生产");
+    vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+    expect(() => saveHostWorkspace(next)).toThrow();
+    expect(readHostProfiles()[0]?.group).toBe("开发");
+    expect(readHostGroups().some((group) => group.name === "生产")).toBe(false);
+  });
+
+  it("keeps legacy saveHostProfiles callers synchronized after migration", () => {
+    saveHostWorkspace({ profiles: [profile], groups: [{ name: "空分组", collapsed: true }] });
+    saveHostProfiles([{ ...profile, name: "新名称", password: "do-not-store" } as typeof profile]);
+    expect(readHostProfiles()[0]?.name).toBe("新名称");
+    expect(readHostGroups()).toContainEqual({ name: "空分组", collapsed: true });
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("do-not-store");
+  });
+});
+
 describe("SFTP paths", () => {
   it("preserves Unicode file names and handles the remote root", () => {
     expect(remoteJoin("/", "中文 数据.csv")).toBe("/中文 数据.csv");
@@ -57,7 +151,7 @@ describe("SFTP paths", () => {
     expect(remoteParent("/home/test/")).toBe("/home");
     expect(remoteParent("/")).toBe("/");
   });
-  it.each(["", ".", "..", "../etc", "nested/name", "nested\\name", "bad\0name"])("rejects file name that escapes the selected entry: %s", name => {
+  it.each(["", ".", "..", "../etc", "nested/name", "nested\\name", "bad\0name"])("rejects file name that escapes the selected entry: %s", (name) => {
     expect(() => remoteJoin("/home/test", name)).toThrow();
   });
 });

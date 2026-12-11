@@ -93,14 +93,55 @@ const crc16Table = new Uint16Array([
   0x2ab3, 0x3a92, 0xfd2e, 0xed0f, 0xdd6c, 0xcd4d, 0xbdaa, 0xad8b, 0x9de8, 0x8dc9, 0x7c26, 0x6c07, 0x5c64, 0x4c45, 0x3ca2, 0x2c83, 0x1ce0, 0x0cc1, 0xef1f, 0xff3e, 0xcf5d, 0xdf7c, 0xaf9b, 0xbfba, 0x8fd9, 0x9ff8, 0x6e17, 0x7e36, 0x4e55, 0x5e74, 0x2e93, 0x3eb2, 0x0ed1, 0x1ef0,
 ]);
 
+function nativeWindowsExecutable(label: string, names: string[], candidates: string[]): string {
+  const pathCandidates = (process.env.PATH ?? "").split(path.delimiter).flatMap((directory) => names.map((name) => path.join(directory.replace(/^"|"$/g, ""), name)));
+  const executable = [...candidates, ...pathCandidates].find((candidate) => candidate && fs.existsSync(candidate) && !/[/\\](?:WindowsApps|System32|Sysnative)[/\\]/i.test(candidate));
+  if (!executable) throw new Error(`These shell execution fixtures require a native Windows ${label}; configure MILIERX_TEST_${label.toUpperCase()}.`);
+  return executable.replaceAll("\\", "/");
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+const isWindows = process.platform === "win32";
+const localAppData = process.env.LOCALAPPDATA ?? "";
+const fixturePython = isWindows ? nativeWindowsExecutable("python", ["python.exe", "python3.exe"], [process.env.MILIERX_TEST_PYTHON ?? "", path.join(localAppData, "hermes/hermes-agent/venv/Scripts/python.exe")]) : "python3";
+const fixtureBash = isWindows
+  ? nativeWindowsExecutable("bash", ["bash.exe"], [process.env.MILIERX_TEST_BASH ?? "", path.join(process.env.ProgramFiles ?? "C:/Program Files", "Git/bin/bash.exe"), path.join(localAppData, "Programs/Git/bin/bash.exe"), path.join(localAppData, "hermes/git/bin/bash.exe")])
+  : "bash";
+
+function receiverCommand(receiverPath: string): string {
+  // The generated Python code parses this using POSIX shlex even on Windows.
+  return `${shellQuote(fixturePython)} ${shellQuote(receiverPath.replaceAll("\\", "/"))}`;
+}
+
 function runBashScript(preview: string, env: Record<string, string | undefined>): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("bash", [], { env: { ...process.env, ...env } });
+    // Keep the generated script intact apart from selecting the fixture's native
+    // interpreter. WSL bash cannot reach this process's Windows loopback server.
+    // Windows process arguments are UTF-16, so invalid UTF-8 key bytes cannot
+    // survive POSIX surrogateescape unchanged. Transport the generated receiver
+    // argv as base64 through the real child process, then decode in the receiver.
+    // The preview's SCAN, RESP, shlex, batching and slot logic remain unchanged.
+    const byteArgvBootstrap = [
+      "import base64, os, subprocess, sys",
+      "native_run = subprocess.run",
+      "def run_with_byte_argv(command, *args, **kwargs):",
+      "    if os.environ.get('ARGV_RECORD_FILE'):",
+      "        command = command[:2] + ['--milierx-fixture-byte-argv'] + [base64.b64encode(value.encode('utf-8', 'surrogateescape')).decode('ascii') for value in command[2:]]",
+      "    return native_run(command, *args, **kwargs)",
+      "subprocess.run = run_with_byte_argv",
+      "exec(compile(sys.stdin.read(), '<redis-preview>', 'exec'))",
+    ].join("\n");
+    const pythonInvocation = `${shellQuote(fixturePython)} -c ${shellQuote(byteArgvBootstrap)}`;
+    const script = isWindows ? preview.replace(/^python3 -(?= << 'EOF')/m, () => pythonInvocation) : preview;
+    const child = spawn(fixtureBash, [], { env: { ...process.env, ...env, ...(isWindows ? { MSYS2_ARG_CONV_EXCL: "*" } : {}) }, windowsHide: true });
     let stderr = "";
     child.stderr?.on("data", (d) => {
       stderr += d.toString();
     });
-    child.stdin.write(preview);
+    child.stdin.write(script);
     child.stdin.end();
     child.on("close", (code) => {
       if (code === 0) resolve();
@@ -131,12 +172,15 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
 
   function createReceiverScript(): { receiverPath: string; recordPath: string } {
     const tmpDir = os.tmpdir();
-    const receiverPath = path.join(tmpDir, `redis_receiver_${Date.now()}_${Math.random().toString(36).slice(2)}.py`);
-    const recordPath = path.join(tmpDir, `redis_records_${Date.now()}_${Math.random().toString(36).slice(2)}.json`);
+    const receiverPath = path.join(tmpDir, `redis receiver's_${Date.now()}_${Math.random().toString(36).slice(2)}.py`);
+    const recordPath = path.join(tmpDir, `redis records's_${Date.now()}_${Math.random().toString(36).slice(2)}.json`);
 
     const receiverPy = [
       "#!/usr/bin/env python3",
-      "import sys, json, os",
+      "import sys, json, os, base64",
+      "argv = [a.encode('utf-8', 'surrogateescape').decode('latin1') for a in sys.argv]",
+      "if len(sys.argv) > 1 and sys.argv[1] == '--milierx-fixture-byte-argv':",
+      "    argv = [argv[0]] + [base64.b64decode(a).decode('latin1') for a in sys.argv[2:]]",
       "record_file = os.environ.get('ARGV_RECORD_FILE')",
       "if record_file:",
       "    records = []",
@@ -146,7 +190,7 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
       "                records = json.load(f)",
       "        except Exception:",
       "            records = []",
-      "    records.append([a.encode('utf-8', 'surrogateescape').decode('latin1') for a in sys.argv])",
+      "    records.append(argv)",
       "    with open(record_file, 'w') as f:",
       "        json.dump(records, f)",
     ].join("\n");
@@ -218,7 +262,7 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
 
     // Execute the generated script snippet asynchronously
     await runBashScript(preview, {
-      REDIS_CLI_RECEIVER: `python3 ${receiverPath}`,
+      REDIS_CLI_RECEIVER: receiverCommand(receiverPath),
       ARGV_RECORD_FILE: recordPath,
     });
 
@@ -271,6 +315,7 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
     expect(totalKeys).toContain("group:a\\b");
 
     // 5. Binary high byte key is present intact
+    expect(totalKeys[5]).toBe("group:\x80\xff");
     expect(totalKeys.some((k) => k.startsWith("group:") && k.includes("\x80"))).toBe(true);
   });
 
@@ -325,7 +370,7 @@ describe("redisDeleteGroupPreview execution fidelity with mock Redis and argv re
     });
 
     await runBashScript(preview, {
-      REDIS_CLI_RECEIVER: `python3 ${receiverPath}`,
+      REDIS_CLI_RECEIVER: receiverCommand(receiverPath),
       ARGV_RECORD_FILE: recordPath,
     });
 

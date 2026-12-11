@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, computed } from "vue";
+import { uuid } from "@/lib/common/utils";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowUp, RefreshCw, Upload, Download, FolderPlus, Folder, File, Pencil, Trash2, X, Search } from "@lucide/vue";
@@ -52,7 +53,7 @@ async function transfer(direction: "upload" | "download", entry?: RemoteEntry) {
       if (!window.confirm(`远程文件“${name}”已存在，确定覆盖？`)) return;
       overwrite = true;
     }
-    const transferId = crypto.randomUUID();
+    const transferId = uuid();
     transfers.value.unshift({ sessionId: props.sessionId, transferId, transferred: 0, total: entry?.size || 0, state: "running", name });
     try {
       await remoteInvoke("sftp_transfer", { sessionId: props.sessionId, transferId, direction, remotePath: remoteJoin(path.value, name), localPath, overwrite });

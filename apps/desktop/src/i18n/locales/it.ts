@@ -10821,6 +10821,8 @@ export default withEnglishFallback({
       full: "Alto rischio",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Host e terminali", description: "Leggi l’output dei terminali autorizzati e invia comandi con conferma individuale." },
+      milierxSftp: { title: "File dell’host", description: "Esplora le directory SFTP nelle sessioni SSH autorizzate." },
       coreDiscovery: { title: "Individuazione e contesto", description: "Elenca connessioni e database e ottieni il contesto dello schema per il modello." },
       sqlQuery: { title: "Query SQL", description: "Esegui query e script. Il rischio di ogni istruzione viene classificato a ogni chiamata." },
       sqlSession: { title: "Sessioni e transazioni", description: "Mantieni una sessione tra le chiamate e controlla le transazioni." },

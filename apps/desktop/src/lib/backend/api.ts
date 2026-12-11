@@ -150,8 +150,16 @@ export const deleteJdbcDriver = forward("deleteJdbcDriver");
 export const deleteJdbcMavenBundle = forward("deleteJdbcMavenBundle");
 export const deleteJdbcLocalBundle = forward("deleteJdbcLocalBundle");
 export const jdbcPluginStatus = forward("jdbcPluginStatus");
-export const prepareJdbcRuntime = forward("prepareJdbcRuntime");
-export const installJdbcPlugin = forward("installJdbcPlugin");
+export async function prepareJdbcRuntime(jreKey?: string, operationId?: string) {
+  const backend = await getBackend();
+  const { useSettingsStore } = await import("@/stores/settingsStore");
+  return backend.prepareJdbcRuntime(jreKey, useSettingsStore().editorSettings.updateDownloadSource, operationId);
+}
+export async function installJdbcPlugin() {
+  const backend = await getBackend();
+  const { useSettingsStore } = await import("@/stores/settingsStore");
+  return backend.installJdbcPlugin(useSettingsStore().editorSettings.updateDownloadSource);
+}
 export const installJdbcPluginLocal = forward("installJdbcPluginLocal");
 export const uninstallJdbcPlugin = forward("uninstallJdbcPlugin");
 export const listInstalledAgentsLocal = forward("listInstalledAgentsLocal");

@@ -10985,6 +10985,8 @@ export default withEnglishFallback({
       full: "높은 위험",
     },
     mcpToolset: {
+      milierxTerminal: { title: "호스트 및 터미널", description: "허용된 터미널의 출력을 읽고 명령마다 개별 확인 후 전송합니다." },
+      milierxSftp: { title: "호스트 파일", description: "허용된 SSH 세션에서 SFTP 디렉터리를 탐색합니다." },
       coreDiscovery: { title: "검색 및 컨텍스트", description: "연결과 데이터베이스를 나열하고 모델에 제공할 스키마 정보를 가져옵니다." },
       sqlQuery: { title: "SQL 쿼리", description: "쿼리와 스크립트를 실행합니다. 각 문장의 위험은 호출마다 분류합니다." },
       sqlSession: { title: "세션 및 트랜잭션", description: "호출 간에 세션을 유지하고 트랜잭션을 제어합니다." },

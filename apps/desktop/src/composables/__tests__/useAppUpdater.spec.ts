@@ -38,12 +38,12 @@ vi.mock("@/stores/settingsStore", () => ({
 const info = { current_version: "1.0.0", latest_version: "1.1.0", update_available: true, portable_mode: false, manual_update_only: false, release_name: "v1.1.0", release_url: "https://example.com", release_notes: "Changes" };
 const cache = { cache_id: "cached", version: "1.1.0", portable_mode: false, release_url: "https://example.com", release_notes: "Changes", downloaded_at: 1 };
 let app: App;
-function mount(options: Parameters<typeof useAppUpdater>[0] = {}) {
+function mount(options: Parameters<typeof useAppUpdater>[0] = {}, useProductDefaults = false) {
   let updater!: ReturnType<typeof useAppUpdater>;
   app = createApp(
     defineComponent({
       setup() {
-        updater = useAppUpdater(options);
+        updater = useAppUpdater(useProductDefaults ? options : { updatesDisabled: false, ...options });
         return () => h("div");
       },
     }),
@@ -91,9 +91,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("older version release pages", () => {
-  it("opens the GitHub beta release before it has been mirrored to CNB", () => {
+  it("routes old GitHub beta metadata to MilierX releases", () => {
     const releaseUrl = "https://github.com/t8y2/dbx/releases/tag/v1.1.0-beta.20261028.1";
-    expect(resolveUpdateReleaseUrl({ ...info, channel: "beta", release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl }, "cnb", "fallback")).toBe(releaseUrl);
+    expect(resolveUpdateReleaseUrl({ ...info, channel: "beta", release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl }, "cnb", "fallback")).toBe("https://github.com/hw10181913/MilierX/releases");
   });
 
   it("uses the original beta tag on CNB after promotion to stable", () => {
@@ -101,8 +101,8 @@ describe("older version release pages", () => {
   });
 
   it("maps a historical version to the matching GitHub release page", () => {
-    expect(resolveReleaseTagUrl("0.5.59", "official")).toBe("https://github.com/t8y2/dbx/releases/tag/v0.5.59");
-    expect(resolveReleaseTagUrl("v0.5.59", "official")).toBe("https://github.com/t8y2/dbx/releases/tag/v0.5.59");
+    expect(resolveReleaseTagUrl("0.5.59", "official")).toBe("https://github.com/hw10181913/MilierX/releases/tag/v0.5.59");
+    expect(resolveReleaseTagUrl("v0.5.59", "official")).toBe("https://github.com/hw10181913/MilierX/releases/tag/v0.5.59");
   });
 
   it("uses the CNB release page when the CNB download source is selected", () => {
@@ -136,6 +136,46 @@ describe("prepared update reconciliation (#13562)", () => {
     expect(isPreparedUpdateObsolete("0.6.60-beta.20261029.1", "0.6.60", "stable")).toBe(true);
     expect(isPreparedUpdateObsolete("0.6.60", "0.6.60-beta.20261029.1", "stable")).toBe(true);
     expect(isPreparedUpdateObsolete("0.6.61", "0.6.60-beta.20261029.1", "stable")).toBe(false);
+  });
+});
+
+describe("MilierX application update policy", () => {
+  it("keeps startup and manual update actions disconnected from upstream replacement", async () => {
+    const updater = mount({}, true);
+    await updater.initialize();
+    await updater.checkUpdates();
+    await updater.checkUpdates({ silent: true });
+    await updater.downloadUpdateInBackground();
+    await updater.installDownloadedUpdate();
+    await updater.restartApp();
+    await flush();
+
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(mocks.getDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.getUpdateDownloadState).not.toHaveBeenCalled();
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.relaunchApp).not.toHaveBeenCalled();
+    expect(mocks.listen).not.toHaveBeenCalled();
+    expect(updater.showUpdateDialog.value).toBe(false);
+    expect(updater.latestReleaseUrl).toBe("https://github.com/hw10181913/MilierX/releases");
+  });
+
+  it("does not start background update activity after settings changes", async () => {
+    vi.useFakeTimers();
+    const updater = mount({}, true);
+    await updater.initialize();
+    settings.updateChannel = "beta";
+    settings.autoUpdateApp = false;
+    settings.toolbarItems.checkUpdates = false;
+    await flush();
+    settings.autoUpdateApp = true;
+    settings.toolbarItems.checkUpdates = true;
+    await flush();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(mocks.getDownloadedUpdate).not.toHaveBeenCalled();
   });
 });
 
@@ -509,9 +549,8 @@ describe("silent update lifecycle", () => {
     expect(mocks.downloadUpdate).not.toHaveBeenCalled();
   });
 
-  it("does not check or download updates when disabled for an isolated dev client", async () => {
-    vi.stubEnv("VITE_DBX_DISABLE_UPDATER", "1");
-    const updater = mount();
+  it("does not check or download updates when disabled explicitly", async () => {
+    const updater = mount({ updatesDisabled: true });
     await updater.initialize();
     await flush();
     await updater.checkUpdates();

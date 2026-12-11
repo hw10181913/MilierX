@@ -8876,6 +8876,8 @@ export default withEnglishFallback({
       full: "Wysokie ryzyko",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Hosty i terminale", description: "Odczytuj dane wyjściowe autoryzowanych terminali i wysyłaj polecenia z osobnym potwierdzeniem każdego z nich." },
+      milierxSftp: { title: "Pliki hosta", description: "Przeglądaj katalogi SFTP w autoryzowanych sesjach SSH." },
       coreDiscovery: {
         title: "Wykrywanie i kontekst",
         description: "Wyświetl połączenia i bazy oraz pobierz kontekst schematu dla modelu.",

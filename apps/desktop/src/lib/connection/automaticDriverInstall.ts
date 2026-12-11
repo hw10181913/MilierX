@@ -8,7 +8,7 @@ export interface AutomaticAgentDriverApi {
   listInstalledAgentsLocal(): Promise<AgentDriverInfo[]>;
   installAgent(driverKey: string, operationId?: string): Promise<void>;
   getAgentJavaRuntimeConfig(): Promise<JavaRuntimeConfig>;
-  reinstallJre(jreKey?: string, operationId?: string): Promise<void>;
+  prepareJdbcRuntime(jreKey?: string, operationId?: string): Promise<void>;
 }
 
 export interface AutomaticAgentDriverHooks {
@@ -44,7 +44,7 @@ export function createAutomaticAgentDriverInstaller(api: AutomaticAgentDriverApi
         const runtime = await api.getAgentJavaRuntimeConfig();
         // System/custom Java is a deliberate user setting; never replace it.
         if (runtime.mode !== "managed") return false;
-        install = (operationId) => api.reinstallJre(driver.jre, operationId);
+        install = (operationId) => api.prepareJdbcRuntime(driver.jre, operationId);
         cancellable = false;
       } else {
         install = (operationId) => api.installAgent(driverKey, operationId);

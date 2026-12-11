@@ -168,6 +168,25 @@ it("auto-approves remembered tools without showing the dialog", async () => {
   expect(host.textContent).not.toContain("Confirm Terminal tool");
 });
 
+it("always requests one-time approval for terminal commands despite remembered tool consent", async () => {
+  localStorage.setItem("dbx.mcp-tool-approval.auto-approve", JSON.stringify([{ tool: "milierx_terminal_send", until: Date.now() + 60_000 }]));
+  bridge.handlers["mcp-tool-approval"]({ payload: { id: "terminal-once", kind: "terminal_command", tool: "milierx_terminal_send", connection_name: "开发终端", detail: "echo terminal-test" } });
+  await nextTick();
+  expect(bridge.invoke).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("确认 MCP 终端命令");
+  expect(host.textContent).toContain("echo terminal-test");
+  expect(host.querySelector("[data-mcp-approval-remember]")).toBeNull();
+  expect(Array.from(host.querySelectorAll("button")).map((button) => button.textContent)).toEqual(["Deny", "Once"]);
+  host.querySelector<HTMLButtonElement>("[data-mcp-approval-allow-once]")!.click();
+  await nextTick();
+  expect(bridge.invoke).toHaveBeenCalledWith("respond_mcp_sql_approval", { id: "terminal-once", decision: "once" });
+  bridge.handlers["mcp-tool-approval"]({ payload: { id: "terminal-again", kind: "terminal_command", tool: "milierx_terminal_send", connection_name: "开发终端", detail: "echo second-test" } });
+  await nextTick();
+  expect(bridge.invoke).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("echo second-test");
+  expect(host.querySelector("[data-mcp-approval-remember]")).toBeNull();
+});
+
 it("stores a 24h consent when remembering is checked before allowing once", async () => {
   toolRequest("tool-remember");
   await nextTick();

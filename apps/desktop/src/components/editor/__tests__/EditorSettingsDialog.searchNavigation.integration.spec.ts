@@ -12,10 +12,13 @@ import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { initialMcpCapabilityBrowserState, type McpCapabilityNavigator } from "@/lib/mcp/mcpCapabilitySearch";
 import type { McpToolCatalog } from "@/types/mcpCatalog";
-import dialogSource from "../EditorSettingsDialog.vue?raw";
-import formatterSource from "../SqlFormatterSettingsPanel.vue?raw";
+import dialogSourceRaw from "../EditorSettingsDialog.vue?raw";
+import formatterSourceRaw from "../SqlFormatterSettingsPanel.vue?raw";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { SETTINGS_SEARCH_DEFINITIONS, resolveSettingsSearchEntries, searchSettings, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
+
+const dialogSource = dialogSourceRaw.replace(/\r\n/g, "\n");
+const formatterSource = formatterSourceRaw.replace(/\r\n/g, "\n");
 
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 

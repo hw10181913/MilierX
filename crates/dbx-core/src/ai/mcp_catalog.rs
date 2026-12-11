@@ -90,6 +90,8 @@ pub const TOOLSETS: &[McpToolsetDescriptor] = &[
     McpToolsetDescriptor { id: "workbench", provider: "builtin:workbench", scope_kinds: NO_SCOPE },
     McpToolsetDescriptor { id: "admin.connections", provider: "builtin:admin", scope_kinds: NO_SCOPE },
     McpToolsetDescriptor { id: "plugin.router", provider: "builtin:plugin", scope_kinds: NO_SCOPE },
+    McpToolsetDescriptor { id: "milierx.terminal", provider: "builtin:milierx", scope_kinds: NO_SCOPE },
+    McpToolsetDescriptor { id: "milierx.sftp", provider: "builtin:milierx", scope_kinds: NO_SCOPE },
 ];
 
 const NON_SQL_SESSION: &[DatabaseType] = &[DatabaseType::Redis, DatabaseType::MongoDb, DatabaseType::Salesforce];
@@ -150,6 +152,10 @@ const fn classified(name: &'static str, toolset: &'static str, coverage: McpCove
 use McpAccessLevel::{Full, Read, Write};
 
 pub const TOOLS: &[McpToolDescriptor] = &[
+    tool("milierx_terminal_list", "milierx.terminal", Read, McpCoverage::None),
+    tool("milierx_terminal_read", "milierx.terminal", Read, McpCoverage::None),
+    tool("milierx_terminal_send", "milierx.terminal", Write, McpCoverage::None),
+    tool("milierx_sftp_list", "milierx.sftp", Read, McpCoverage::None),
     // Listing the configured connections is a discovery operation in its own
     // right, so it remains available when the workspace has no connections.
     tool("dbx_list_connections", "core.discovery", Read, McpCoverage::None),
@@ -531,7 +537,11 @@ mod tests {
         for tool in TOOLS {
             assert!(toolsets.contains(tool.toolset), "{} has an unknown toolset {}", tool.name, tool.toolset);
             assert!(names.insert(tool.name), "duplicate descriptor {}", tool.name);
-            assert!(tool.name.starts_with("dbx_") && !tool.name.contains("__"), "{} is a router name", tool.name);
+            assert!(
+                (tool.name.starts_with("dbx_") || tool.name.starts_with("milierx_")) && !tool.name.contains("__"),
+                "{} is a router name",
+                tool.name
+            );
         }
         for toolset in TOOLSETS {
             assert!(TOOLS.iter().any(|tool| tool.toolset == toolset.id), "{} has no tools", toolset.id);

@@ -20,19 +20,38 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
+#[path = "remote_output.rs"]
+mod remote_output;
+use remote_output::OutputBuffer;
+
 #[derive(Default)]
 pub struct RemoteWorkspace {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     transfers: Mutex<HashMap<String, Transfer>>,
+    retired: Mutex<HashMap<String, RetiredSession>>,
+}
+struct RetiredSession {
+    owner: String,
+    output: OutputBuffer,
 }
 struct Session {
     owner: String,
+    kind: String,
+    label: String,
+    output: Mutex<OutputBuffer>,
+    mcp_grant: Mutex<McpGrant>,
     cancel: CancellationToken,
     control: Mutex<Option<ControlSender>>,
     sftp: Mutex<Option<Arc<SftpSession>>>,
     sequence: AtomicU64,
     event_lock: Mutex<()>,
     exited: AtomicBool,
+}
+#[derive(Default)]
+struct McpGrant {
+    enabled: bool,
+    generation: u64,
+    after_cursor: u64,
 }
 struct Transfer {
     owner: String,
@@ -93,6 +112,13 @@ impl Session {
         if payload["type"] == "exit" {
             self.exited.store(true, Ordering::Relaxed);
         }
+        if payload["type"] == "data" {
+            if let Some(data) = payload["dataBase64"].as_str().and_then(|data| STANDARD.decode(data).ok()) {
+                if let Ok(mut output) = self.output.lock() {
+                    output.push(&data);
+                }
+            }
+        }
         payload["sessionId"] = id.into();
         payload["seq"] = self.sequence.fetch_add(1, Ordering::Relaxed).into();
         let _ = app.emit_to(&self.owner, "milierx-terminal", payload);
@@ -105,6 +131,17 @@ fn remove_session(app: &AppHandle, id: &str, session: &Arc<Session>) {
         if let Ok(mut sessions) = state.sessions.lock() {
             // A tab can reopen using the same UUID while an old worker drains.
             if sessions.get(id).is_some_and(|current| Arc::ptr_eq(current, session)) {
+                if session.exited.load(Ordering::Relaxed) {
+                    if let (Ok(mut retired), Ok(output)) = (state.retired.lock(), session.output.lock()) {
+                        if retired.len() >= 32 {
+                            if let Some(old) = retired.keys().next().cloned() {
+                                retired.remove(&old);
+                            }
+                        }
+                        retired
+                            .insert(id.into(), RetiredSession { owner: session.owner.clone(), output: output.clone() });
+                    }
+                }
                 sessions.remove(id);
             }
         }
@@ -194,6 +231,9 @@ impl RemoteWorkspace {
                 transfer.cancel.cancel();
             }
         }
+        if let Ok(mut retired) = self.retired.lock() {
+            retired.retain(|_, session| session.owner != owner);
+        }
     }
     pub fn shutdown(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {
@@ -205,6 +245,9 @@ impl RemoteWorkspace {
             for transfer in transfers.values() {
                 transfer.cancel.cancel();
             }
+        }
+        if let Ok(mut retired) = self.retired.lock() {
+            retired.clear();
         }
     }
 }
@@ -245,12 +288,31 @@ async fn commit_download(part: &str, target: &str, overwrite: bool) -> Result<()
     if overwrite {
         tokio::fs::rename(part, target).await.map_err(err)?;
     } else {
-        // Unlike an existence check followed by rename, link creation cannot
-        // replace a file created by another application during the download.
-        tokio::fs::hard_link(part, target).await.map_err(err)?;
-        // Once the link commits, failure to remove the extra temp name must not
-        // report the successfully downloaded destination as a failed transfer.
-        let _ = tokio::fs::remove_file(part).await;
+        #[cfg(windows)]
+        {
+            let part: Vec<u16> = part.encode_utf16().chain(Some(0)).collect();
+            let target: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+            tokio::task::spawn_blocking(move || {
+                use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+                // The temp file is beside its destination. Omit REPLACE_EXISTING
+                // so the OS preserves a concurrently created destination, using
+                // a same-volume rename supported by FAT/exFAT as well as NTFS.
+                if unsafe { MoveFileExW(part.as_ptr(), target.as_ptr(), 0) } == 0 {
+                    Err(std::io::Error::last_os_error().to_string())
+                } else {
+                    Ok(())
+                }
+            })
+            .await
+            .map_err(err)??;
+        }
+        #[cfg(not(windows))]
+        {
+            // Link creation cannot replace a destination created during the download.
+            tokio::fs::hard_link(part, target).await.map_err(err)?;
+            // Once committed, leftover temp cleanup must not mark the transfer failed.
+            let _ = tokio::fs::remove_file(part).await;
+        }
     }
     Ok(())
 }
@@ -282,6 +344,24 @@ pub struct OpenConfig {
 fn ssh_port() -> u16 {
     22
 }
+
+fn session_target_label(config: &OpenConfig) -> String {
+    if config.kind == "local" {
+        return match config.shell.as_str() {
+            "cmd" => "CMD",
+            "wsl" => "WSL",
+            _ => "PowerShell",
+        }
+        .into();
+    }
+    let visible = |text: &str, limit: usize| {
+        text.chars()
+            .filter(|ch| !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            .take(limit)
+            .collect::<String>()
+    };
+    format!("{}@{}:{}", visible(&config.username, 128), visible(&config.host, 512), config.port)
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenResult {
@@ -299,6 +379,10 @@ pub async fn milierx_terminal_open(
     validate_id(&config.session_id)?;
     let session = Arc::new(Session {
         owner: window.label().into(),
+        kind: config.kind.clone(),
+        label: session_target_label(&config),
+        output: Mutex::new(OutputBuffer::default()),
+        mcp_grant: Mutex::new(McpGrant::default()),
         cancel: CancellationToken::new(),
         control: Mutex::new(None),
         sftp: Mutex::new(None),
@@ -315,6 +399,7 @@ pub async fn milierx_terminal_open(
             return Err("每个窗口最多打开 32 个终端会话".into());
         }
         sessions.insert(config.session_id.clone(), session.clone());
+        state.retired.lock().map_err(err)?.remove(&config.session_id);
     }
     let id = config.session_id.clone();
     let mut pending = PendingOpen { app: app.clone(), id, session: session.clone(), armed: true };
@@ -458,6 +543,9 @@ async fn open_local(app: AppHandle, session: Arc<Session>, config: OpenConfig) -
             while !session.cancel.is_cancelled() {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(Control::Write(bytes)) => {
+                        if session.cancel.is_cancelled() {
+                            break;
+                        }
                         if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
                             break;
                         }
@@ -607,9 +695,11 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> 
         let mut failure = None;
         loop {
             tokio::select! {
+                biased;
                 _ = session.cancel.cancelled() => break,
                 command = rx.recv() => {
                     let result = tokio::select! {
+                        biased;
                         _ = session.cancel.cancelled() => break,
                         result = async {
                             match command {
@@ -696,6 +786,10 @@ pub fn milierx_terminal_close(
         session.close();
         sessions.remove(&session_id);
     }
+    let mut retired = state.retired.lock().map_err(err)?;
+    if retired.get(&session_id).is_some_and(|session| session.owner == window.label()) {
+        retired.remove(&session_id);
+    }
     for transfer in state
         .transfers
         .lock()
@@ -706,6 +800,203 @@ pub fn milierx_terminal_close(
         transfer.cancel.cancel();
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSnapshot {
+    text: String,
+    cursor: u64,
+    truncated: bool,
+    ended: bool,
+}
+
+#[derive(Serialize)]
+pub struct McpGrantStatus {
+    enabled: bool,
+}
+
+fn snapshot_output(
+    output: &OutputBuffer,
+    after_seq: Option<u64>,
+    max_chars: Option<usize>,
+    ended: bool,
+) -> TerminalSnapshot {
+    let snapshot = output.snapshot(after_seq, max_chars);
+    TerminalSnapshot { text: snapshot.text, cursor: snapshot.cursor, truncated: snapshot.truncated, ended }
+}
+
+#[tauri::command]
+pub fn milierx_terminal_snapshot(
+    window: WebviewWindow,
+    state: State<'_, RemoteWorkspace>,
+    session_id: String,
+    after_seq: Option<u64>,
+    max_chars: Option<usize>,
+) -> Result<TerminalSnapshot, String> {
+    if let Ok(session) = state.session(&session_id, window.label()) {
+        let output = session.output.lock().map_err(err)?;
+        return Ok(snapshot_output(
+            &output,
+            after_seq,
+            max_chars,
+            session.exited.load(Ordering::Relaxed) || session.cancel.is_cancelled(),
+        ));
+    }
+    let retired = state.retired.lock().map_err(err)?;
+    let session =
+        retired.get(&session_id).filter(|session| session.owner == window.label()).ok_or("找不到当前窗口的会话")?;
+    Ok(snapshot_output(&session.output, after_seq, max_chars, true))
+}
+
+#[tauri::command]
+pub fn milierx_terminal_mcp_grant(
+    window: WebviewWindow,
+    state: State<'_, RemoteWorkspace>,
+    session_id: String,
+    enabled: bool,
+) -> Result<McpGrantStatus, String> {
+    let session = state.session(&session_id, window.label())?;
+    if session.cancel.is_cancelled() || session.exited.load(Ordering::Relaxed) {
+        return Err("会话已关闭".into());
+    }
+    let mut grant = session.mcp_grant.lock().map_err(err)?;
+    grant.generation = grant.generation.wrapping_add(1);
+    grant.enabled = enabled;
+    // An MCP grant never shares terminal output produced before this action.
+    grant.after_cursor = session.output.lock().map_err(err)?.cursor();
+    Ok(McpGrantStatus { enabled })
+}
+
+#[tauri::command]
+pub fn milierx_terminal_mcp_status(
+    window: WebviewWindow,
+    state: State<'_, RemoteWorkspace>,
+    session_id: String,
+) -> Result<McpGrantStatus, String> {
+    let session = state.session(&session_id, window.label())?;
+    let enabled = session.mcp_grant.lock().map_err(err)?.enabled
+        && !session.cancel.is_cancelled()
+        && !session.exited.load(Ordering::Relaxed);
+    Ok(McpGrantStatus { enabled })
+}
+
+struct McpSessionLease {
+    session: Arc<Session>,
+    generation: u64,
+    after_cursor: u64,
+}
+
+impl RemoteWorkspace {
+    fn mcp_session(&self, id: &str) -> Result<McpSessionLease, String> {
+        let session = self.sessions.lock().map_err(err)?.get(id).cloned().ok_or("MCP 会话不存在或未授权")?;
+        let grant = session.mcp_grant.lock().map_err(err)?;
+        if !grant.enabled || session.cancel.is_cancelled() || session.exited.load(Ordering::Relaxed) {
+            return Err("MCP 会话不存在或未授权".into());
+        }
+        let (generation, after_cursor) = (grant.generation, grant.after_cursor);
+        drop(grant);
+        Ok(McpSessionLease { session, generation, after_cursor })
+    }
+
+    fn validate_mcp_lease(&self, id: &str, lease: &McpSessionLease) -> Result<(), String> {
+        let current = self.mcp_session(id)?;
+        if current.generation != lease.generation || !Arc::ptr_eq(&current.session, &lease.session) {
+            return Err("MCP 会话授权已变更，请重新请求".into());
+        }
+        Ok(())
+    }
+}
+
+fn terminal_command(command: &str) -> Result<Vec<u8>, String> {
+    if command.trim().is_empty()
+        || command.len() > 8192
+        || command.chars().any(|ch| ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err("命令不能为空、不能超过 8192 字节，且不能包含换行或控制字符".into());
+    }
+    let mut bytes = command.as_bytes().to_vec();
+    bytes.push(b'\r');
+    Ok(bytes)
+}
+
+/// Called only by the desktop loopback bridge after its MCP policy checks.
+/// The desktop owns the live sessions: MCP cannot create one or recover credentials.
+pub(super) async fn mcp_tool_call(
+    app: &AppHandle,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let state = app.state::<RemoteWorkspace>();
+    if tool == "milierx_terminal_list" {
+        let mut sessions = Vec::new();
+        let candidates: Vec<_> =
+            state.sessions.lock().map_err(err)?.iter().map(|(id, session)| (id.clone(), session.clone())).collect();
+        for (id, session) in candidates {
+            if state.mcp_session(&id).is_ok() {
+                sessions.push(json!({"sessionId":id,"kind":session.kind,"label":session.label,"sftpAvailable":session.sftp.lock().map_err(err)?.is_some()}));
+            }
+        }
+        sessions.sort_by(|a, b| a["sessionId"].as_str().cmp(&b["sessionId"].as_str()));
+        return Ok(json!({"sessions":sessions}));
+    }
+    let id = arguments["session_id"].as_str().ok_or("session_id is required")?;
+    let lease = state.mcp_session(id)?;
+    match tool {
+        "milierx_terminal_read" => {
+            let after = arguments["after_seq"].as_u64().unwrap_or(lease.after_cursor).max(lease.after_cursor);
+            let max_chars = arguments["max_chars"].as_u64().and_then(|value| usize::try_from(value).ok());
+            let output = lease.session.output.lock().map_err(err)?;
+            let snapshot = snapshot_output(&output, Some(after), max_chars, false);
+            drop(output);
+            state.validate_mcp_lease(id, &lease)?;
+            serde_json::to_value(snapshot).map_err(err)
+        }
+        "milierx_terminal_send" => {
+            let command = arguments["command"].as_str().ok_or("command is required")?;
+            let input = terminal_command(command)?;
+            super::mcp_bridge::approve_remote_terminal_command(
+                app,
+                id,
+                &lease.session.label,
+                command,
+                &lease.session.cancel,
+            )
+            .await?;
+            // Revocation, closing and reopening the same UUID all invalidate approval.
+            state.validate_mcp_lease(id, &lease)?;
+            let grant = lease.session.mcp_grant.lock().map_err(err)?;
+            if !grant.enabled || grant.generation != lease.generation {
+                return Err("MCP 会话授权已撤销".into());
+            }
+            lease.session.send(Control::Write(input))?;
+            Ok(
+                json!({"accepted":true,"sessionId":id,"message":"命令已发送到现有终端；请读取后续输出。该结果不代表命令成功或已退出。"}),
+            )
+        }
+        "milierx_sftp_list" => {
+            let path = arguments["path"].as_str().unwrap_or(".");
+            valid_path(path)?;
+            let sftp = lease.session.sftp.lock().map_err(err)?.clone().ok_or("此会话的 SFTP 不可用")?;
+            let path =
+                transfer_step(&lease.session.cancel, sftp.canonicalize(path)).await?.into_string().map_err(err)?;
+            let entries = transfer_step(&lease.session.cancel, sftp.read_dir(path.clone())).await?;
+            let mut rows = Vec::new();
+            let mut truncated = false;
+            for entry in entries {
+                if rows.len() >= 500 {
+                    truncated = true;
+                    break;
+                }
+                let metadata = entry.metadata();
+                rows.push(json!({"name":entry.file_name().into_string().map_err(err)?,"isDir":metadata.is_dir(),"isSymlink":metadata.is_symlink(),"size":metadata.len(),"modified":metadata.mtime}));
+            }
+            state.validate_mcp_lease(id, &lease)?;
+            Ok(json!({"path":path,"entries":rows,"truncated":truncated}))
+        }
+        _ => Err("Unknown MilierX remote workspace tool".into()),
+    }
 }
 fn get_sftp(state: &RemoteWorkspace, id: &str, owner: &str) -> Result<(Arc<Session>, Arc<SftpSession>), String> {
     let session = state.session(id, owner)?;
@@ -770,20 +1061,20 @@ pub async fn milierx_sftp_mutate(
     target: Option<String>,
 ) -> Result<(), String> {
     valid_path(&path)?;
-    let (_, sftp) = get_sftp(&state, &session_id, window.label())?;
+    let (session, sftp) = get_sftp(&state, &session_id, window.label())?;
     match operation.as_str() {
-        "mkdir" => sftp.create_dir(path).await.map_err(err),
+        "mkdir" => transfer_step(&session.cancel, sftp.create_dir(path)).await,
         "rename" => {
             let target = target.ok_or("缺少目标路径")?;
             valid_path(&target)?;
-            sftp.rename(path, target).await.map_err(err)
+            transfer_step(&session.cancel, sftp.rename(path, target)).await
         }
-        "removeFile" => sftp.remove_file(path).await.map_err(err),
+        "removeFile" => transfer_step(&session.cancel, sftp.remove_file(path)).await,
         "removeDir" => {
             if path == "/" || path == "." || path == ".." {
                 return Err("不能删除该目录".into());
             }
-            sftp.remove_dir(path).await.map_err(err)
+            transfer_step(&session.cancel, sftp.remove_dir(path)).await
         }
         _ => Err("不支持的文件操作".into()),
     }
@@ -938,10 +1229,70 @@ mod tests {
         assert!(validate_id("../../other-session").is_err());
     }
     #[test]
+    fn terminal_target_metadata_never_uses_passwords_passphrases_or_key_paths() {
+        let mut config: OpenConfig = serde_json::from_value(serde_json::json!({
+            "sessionId":"c8e062de-08a3-4f48-bb80-174ce4d76c8c", "kind":"ssh", "host":"server.example.test", "port":2222, "username":"operator",
+            "password":"PRIVATE_PASSWORD", "passphrase":"PRIVATE_PASSPHRASE", "keyPath":"C:/PRIVATE_KEY_PATH", "cols":80, "rows":24
+        })).unwrap();
+        let label = session_target_label(&config);
+        assert_eq!(label, "operator@server.example.test:2222");
+        assert!(!label.contains("PRIVATE"));
+        config.kind = "local".into();
+        for (shell, expected) in [("powershell", "PowerShell"), ("cmd", "CMD"), ("wsl", "WSL")] {
+            config.shell = shell.into();
+            assert_eq!(session_target_label(&config), expected);
+        }
+    }
+    #[test]
+    fn mcp_grants_are_required_and_pending_commands_are_invalidated_by_regrant() {
+        let manager = RemoteWorkspace::default();
+        let session = Arc::new(Session {
+            owner: "main".into(),
+            kind: "local".into(),
+            label: "PowerShell".into(),
+            output: Mutex::new(OutputBuffer::default()),
+            mcp_grant: Mutex::new(McpGrant::default()),
+            cancel: CancellationToken::new(),
+            control: Mutex::new(None),
+            sftp: Mutex::new(None),
+            sequence: AtomicU64::new(0),
+            event_lock: Mutex::new(()),
+            exited: AtomicBool::new(false),
+        });
+        manager.sessions.lock().unwrap().insert("one".into(), session.clone());
+        assert!(manager.mcp_session("one").is_err(), "session must be private by default");
+        *session.mcp_grant.lock().unwrap() = McpGrant { enabled: true, generation: 1, after_cursor: 3 };
+        let lease = manager.mcp_session("one").unwrap();
+        assert_eq!(lease.after_cursor, 3);
+        session.mcp_grant.lock().unwrap().enabled = false;
+        assert!(manager.validate_mcp_lease("one", &lease).is_err());
+        *session.mcp_grant.lock().unwrap() = McpGrant { enabled: true, generation: 2, after_cursor: 4 };
+        assert!(
+            manager.validate_mcp_lease("one", &lease).is_err(),
+            "a newly enabled grant cannot revive an old approval"
+        );
+        let current = manager.mcp_session("one").unwrap();
+        session.close();
+        assert!(manager.validate_mcp_lease("one", &current).is_err());
+    }
+
+    #[test]
+    fn mcp_terminal_input_does_not_allow_unreviewable_control_sequences() {
+        assert_eq!(terminal_command("echo 中文").unwrap(), "echo 中文\r".as_bytes());
+        for command in ["", "echo ok\nrm file", "\u{1b}[2J", "echo\0secret"] {
+            assert!(terminal_command(command).is_err());
+        }
+        assert!(terminal_command(&"a".repeat(8193)).is_err());
+    }
+    #[test]
     fn window_ownership_and_close_are_isolated() {
         let manager = RemoteWorkspace::default();
         let session = Arc::new(Session {
             owner: "main".into(),
+            kind: "local".into(),
+            label: "PowerShell".into(),
+            output: Mutex::new(OutputBuffer::default()),
+            mcp_grant: Mutex::new(McpGrant::default()),
             cancel: CancellationToken::new(),
             control: Mutex::new(None),
             sftp: Mutex::new(None),
@@ -963,6 +1314,10 @@ mod tests {
     fn canceled_open_cannot_publish_a_late_control_sender() {
         let session = Session {
             owner: "main".into(),
+            kind: "local".into(),
+            label: "PowerShell".into(),
+            output: Mutex::new(OutputBuffer::default()),
+            mcp_grant: Mutex::new(McpGrant::default()),
             cancel: CancellationToken::new(),
             control: Mutex::new(None),
             sftp: Mutex::new(None),
@@ -990,11 +1345,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn canceled_session_does_not_start_a_ready_sftp_mutation() {
+        let cancel = CancellationToken::new();
+        let called = AtomicBool::new(false);
+        cancel.cancel();
+        let result = transfer_step(&cancel, async {
+            called.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(())
+        })
+        .await;
+        assert_eq!(result.unwrap_err(), "传输已取消");
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn cancellation_interrupts_a_pending_transfer_operation() {
         let cancel = CancellationToken::new();
-        let operation = transfer_step(&cancel, std::future::pending::<Result<(), std::io::Error>>());
-        cancel.cancel();
-        assert_eq!(operation.await.unwrap_err(), "传输已取消");
+        let (started, started_rx) = tokio::sync::oneshot::channel();
+        let operation = transfer_step(&cancel, async {
+            started.send(()).unwrap();
+            std::future::pending::<Result<(), std::io::Error>>().await
+        });
+        let (result, ()) = tokio::join!(operation, async {
+            started_rx.await.unwrap();
+            cancel.cancel();
+        });
+        assert_eq!(result.unwrap_err(), "传输已取消");
+    }
+
+    #[tokio::test]
+    async fn no_overwrite_download_commits_a_new_unicode_destination() {
+        let folder = tempfile::tempdir().unwrap();
+        let part = folder.path().join("下载 文件.part");
+        let target = folder.path().join("下载 文件.txt");
+        tokio::fs::write(&part, b"complete download").await.unwrap();
+        commit_download(part.to_str().unwrap(), target.to_str().unwrap(), false).await.unwrap();
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"complete download");
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn racing_no_overwrite_downloads_commit_exactly_one_complete_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let first_part = folder.path().join("first.part");
+        let second_part = folder.path().join("second.part");
+        let target = folder.path().join("file.txt");
+        tokio::fs::write(&first_part, b"first complete file").await.unwrap();
+        tokio::fs::write(&second_part, b"second complete file").await.unwrap();
+        let (first, second) = tokio::join!(
+            commit_download(first_part.to_str().unwrap(), target.to_str().unwrap(), false),
+            commit_download(second_part.to_str().unwrap(), target.to_str().unwrap(), false),
+        );
+        match (first.is_ok(), second.is_ok()) {
+            (true, false) => {
+                assert_eq!(tokio::fs::read(&target).await.unwrap(), b"first complete file");
+                assert!(!first_part.exists());
+                assert_eq!(tokio::fs::read(&second_part).await.unwrap(), b"second complete file");
+            }
+            (false, true) => {
+                assert_eq!(tokio::fs::read(&target).await.unwrap(), b"second complete file");
+                assert!(!second_part.exists());
+                assert_eq!(tokio::fs::read(&first_part).await.unwrap(), b"first complete file");
+            }
+            _ => panic!("exactly one download must commit without replacing another"),
+        }
     }
 
     #[tokio::test]

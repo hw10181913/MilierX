@@ -688,22 +688,52 @@ pub async fn jdbc_plugin_status(state: State<'_, Arc<AppState>>) -> Result<JdbcP
 }
 
 #[tauri::command]
-pub async fn prepare_jdbc_runtime(app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    ensure_jdbc_runtime(&app, state.inner()).await
+pub async fn prepare_jdbc_runtime(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    jre_key: Option<String>,
+    source: Option<dbx_core::DownloadSource>,
+    operation_id: Option<String>,
+) -> Result<(), String> {
+    let key = requested_jre_key(jre_key.as_deref())?;
+    ensure_jdbc_runtime(&app, state.inner(), key, source.unwrap_or_default(), operation_id.as_deref()).await
 }
 
-async fn ensure_jdbc_runtime(app: &tauri::AppHandle, state: &Arc<AppState>) -> Result<(), String> {
-    ensure_java_runtime_ready(&state.agent_manager, DEFAULT_JRE_KEY, dbx_core::DownloadSource::default(), |event| {
+fn requested_jre_key(key: Option<&str>) -> Result<&str, String> {
+    let key = key.unwrap_or(DEFAULT_JRE_KEY);
+    if key.is_empty()
+        || key.len() > 64
+        || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("Invalid JRE key".into());
+    }
+    Ok(key)
+}
+
+async fn ensure_jdbc_runtime(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+    jre_key: &str,
+    source: dbx_core::DownloadSource,
+    operation_id: Option<&str>,
+) -> Result<(), String> {
+    let progress = |event: AgentProgressEvent| {
+        let event = match operation_id {
+            Some(id) => event.with_operation_id(id),
+            None => event,
+        };
         emit_agent_progress(app, event);
-    })
-    .await
-    .map(|_| ())
+    };
+    ensure_java_runtime_ready(&state.agent_manager, jre_key, source, &progress).await?;
+    progress(AgentProgressEvent::step("done"));
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn install_jdbc_plugin(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
+    source: Option<dbx_core::DownloadSource>,
 ) -> Result<JdbcPluginStatus, String> {
     let app_handle = app.clone();
     state.remove_external_driver_pools("jdbc").await;
@@ -711,7 +741,7 @@ pub async fn install_jdbc_plugin(
         emit_agent_progress(&app_handle, event);
     })
     .await?;
-    ensure_jdbc_runtime(&app, state.inner()).await?;
+    ensure_jdbc_runtime(&app, state.inner(), DEFAULT_JRE_KEY, source.unwrap_or_default(), None).await?;
     Ok(status)
 }
 
@@ -814,4 +844,19 @@ pub async fn delete_jdbc_local_bundle(
 
 fn emit_agent_progress(app: &tauri::AppHandle, event: AgentProgressEvent) {
     let _ = app.emit("agent-install-progress", event);
+}
+
+#[cfg(test)]
+mod jdbc_runtime_tests {
+    use super::{requested_jre_key, DEFAULT_JRE_KEY};
+
+    #[test]
+    fn requested_jre_defaults_only_when_omitted() {
+        assert_eq!(requested_jre_key(None).unwrap(), DEFAULT_JRE_KEY);
+        assert_eq!(requested_jre_key(Some("25")).unwrap(), "25");
+        assert_eq!(requested_jre_key(Some("unknown-vendor")).unwrap(), "unknown-vendor");
+        for key in ["", "../21", r"..\21", "21/../../outside", "C:21", ".", " 21 "] {
+            assert!(requested_jre_key(Some(key)).is_err(), "{key}");
+        }
+    }
 }

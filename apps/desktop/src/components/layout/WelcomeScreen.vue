@@ -8,6 +8,7 @@ import LightDropdown from "@/components/ui/LightDropdown.vue";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
 import { connectionDriverLabel, connectionIconType, connectionRedactedNameLabel, connectionRedactedOptionSubtitle } from "@/lib/connection/connectionPresentation";
 import { displayAppVersion } from "@/lib/app/promotedBuild";
+import { MILIERX_REPOSITORY_URL } from "@/lib/app/projectLinks";
 import type { WelcomePageMode } from "@/stores/settingsStore";
 import type { ConnectionConfig } from "@/types/database";
 
@@ -138,7 +139,7 @@ function welcomeConnectionSubtitle(connection: ConnectionConfig): string {
         <div class="mt-5 flex flex-wrap items-center justify-center gap-2 text-[10px] text-muted-foreground/60 @2xl:mt-6 @2xl:gap-3 @2xl:text-[11px]">
           <span>MilierX {{ appVersion ? "v" + displayAppVersion(appVersion) : "" }}</span
           ><span>·</span>
-          <a href="#" class="hover:text-foreground" @click.prevent="emit('open-github')">GitHub</a>
+          <a :href="MILIERX_REPOSITORY_URL" class="hover:text-foreground" @click.prevent="emit('open-github')">GitHub</a>
           <span>·</span><button type="button" class="hover:text-foreground" @click="emit('open-website')">{{ t("welcome.mcpLearnMore") }}</button>
         </div>
       </div>
@@ -259,7 +260,7 @@ function welcomeConnectionSubtitle(connection: ConnectionConfig): string {
       <div class="mt-2 flex items-center justify-center gap-3 text-[11px] text-muted-foreground/60">
         <span>MilierX {{ appVersion ? "v" + displayAppVersion(appVersion) : "" }}</span>
         <span>·</span>
-        <a href="#" class="hover:text-foreground transition-colors" @click.prevent="emit('open-github')">GitHub</a>
+        <a :href="MILIERX_REPOSITORY_URL" class="hover:text-foreground transition-colors" @click.prevent="emit('open-github')">GitHub</a>
       </div>
     </div>
   </div>

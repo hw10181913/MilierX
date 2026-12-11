@@ -67,6 +67,7 @@ const GithubIcon = {
 const props = defineProps<{
   isDark: boolean;
   themeMode: AppThemeMode;
+  workspaceMode?: "database" | "remote";
   workspaceWindowLabel?: string;
   workspaceWindowTargets?: Array<{ label: string; title: string }>;
   workspaceWindowNames?: Readonly<Record<string, string>>;
@@ -215,7 +216,9 @@ const updateTooltip = computed(() => {
   return t("updates.check");
 });
 const sidebarExpandTooltip = computed(() => formatShortcutTooltip(t("sidebar.expand"), settingsStore.editorSettings.shortcuts.toggleSidebar));
-const newQueryTooltip = computed(() => formatShortcutTooltip(t("toolbar.newQuery"), settingsStore.editorSettings.shortcuts.newQuery));
+const newConnectionLabel = computed(() => (props.workspaceMode === "remote" ? "新建主机" : t("toolbar.newConnection")));
+const newQueryLabel = computed(() => (props.workspaceMode === "remote" ? "新建终端" : t("toolbar.newQuery")));
+const newQueryTooltip = computed(() => formatShortcutTooltip(newQueryLabel.value, settingsStore.editorSettings.shortcuts.newQuery));
 const aiTooltip = computed(() => formatShortcutTooltip("AI", settingsStore.editorSettings.shortcuts.toggleAiPanel));
 const settingsTooltip = computed(() => (props.hasMcpUpdateAvailable ? t("toolbar.mcpUpdateAvailable") : formatShortcutTooltip(t("settings.title"), settingsStore.editorSettings.shortcuts.openSettings)));
 
@@ -847,8 +850,8 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
     });
   }
 
-  if (toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: t("toolbar.newConnection"), icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
-  if (toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: t("toolbar.newQuery"), icon: FilePlus2, action: () => emit("new-query"), disabled: false });
+  if (toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: newConnectionLabel.value, icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
+  if (toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: newQueryLabel.value, icon: FilePlus2, action: () => emit("new-query"), disabled: false });
   if (toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
   if (toolbarItems.value.logout === false && props.showLogout) items.push({ value: "logout", label: t("auth.logout"), icon: LogOut, action: () => emit("logout"), disabled: false });
 
@@ -927,12 +930,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 
 <template>
   <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden" :style="toolbarStyle" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
-    <div
-      v-if="isDesktop || webLogoPosition === 'left'"
-      class="flex items-center gap-1.5 h-8 px-2 shrink-0 select-none mr-0.5"
-      title="MilierX"
-      :data-testid="isDesktop ? 'desktop-brand-logo' : 'web-brand-logo'"
-    >
+    <div v-if="isDesktop || webLogoPosition === 'left'" class="flex items-center gap-1.5 h-8 px-2 shrink-0 select-none mr-0.5" title="MilierX" :data-testid="isDesktop ? 'desktop-brand-logo' : 'web-brand-logo'">
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
       <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px" :class="!isDesktop && 'max-[760px]:sr-only'">MilierX</span>
     </div>
@@ -948,14 +946,14 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       <Button data-toolbar-item="newConnection" v-if="toolbarKey === 'newConnection' && toolbarItems.newConnection !== false" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-connection')">
         <span class="inline-flex items-center gap-1">
           <DatabaseZap class="h-3.5 w-3.5" />
-          <span :ref="setNewConnectionLabelEl" :class="toolbarTextLabelClass">{{ t("toolbar.newConnection") }}</span>
+          <span :ref="setNewConnectionLabelEl" :class="toolbarTextLabelClass">{{ newConnectionLabel }}</span>
         </span>
       </Button>
       <Tooltip v-if="toolbarKey === 'newQuery' && toolbarItems.newQuery !== false && canNewQuery">
         <TooltipTrigger as-child>
           <Button data-toolbar-item="newQuery" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-query')">
             <FilePlus2 class="h-3.5 w-3.5" />
-            <span :class="toolbarTextLabelClass">{{ t("toolbar.newQuery") }}</span>
+            <span :class="toolbarTextLabelClass">{{ newQueryLabel }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ newQueryTooltip }}</TooltipContent>
@@ -1253,12 +1251,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       <TooltipContent>{{ t(showRightToolbarLabels ? "toolbar.hideRightToolbarLabels" : "toolbar.showRightToolbarLabels") }}</TooltipContent>
     </Tooltip>
 
-    <div
-      v-if="!isDesktop && webLogoPosition === 'right'"
-      class="flex items-center gap-1.5 h-8 px-2 shrink-0 select-none"
-      title="MilierX"
-      data-testid="web-brand-logo"
-    >
+    <div v-if="!isDesktop && webLogoPosition === 'right'" class="flex items-center gap-1.5 h-8 px-2 shrink-0 select-none" title="MilierX" data-testid="web-brand-logo">
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
       <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px max-[760px]:sr-only">MilierX</span>
     </div>

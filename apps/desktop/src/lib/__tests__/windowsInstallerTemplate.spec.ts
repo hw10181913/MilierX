@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { shouldAbortWindowsWebView2RuntimeFallback } from "@/lib/app/windowsWebView2RuntimePolicy";
 
-const template = readFileSync(resolve(process.cwd(), "src-tauri/windows/nsis/installer.nsi"), "utf8");
+const template = readFileSync(resolve(process.cwd(), "src-tauri/windows/nsis/installer.nsi"), "utf8").replace(/\r\n/g, "\n");
 const win7Config = JSON.parse(readFileSync(resolve(process.cwd(), "src-tauri/tauri.webview2-win7-fixed.conf.json"), "utf8"));
 const win7RuntimeScript = readFileSync(resolve(process.cwd(), ".github/scripts/prepare-webview2-win7-runtime.ps1"), "utf8");
 const win7PeAuditScript = readFileSync(resolve(process.cwd(), ".github/scripts/assert-win7-pe-compat.ps1"), "utf8");
@@ -31,13 +31,13 @@ describe("Windows offline installer template", () => {
     expect(template).toContain("${OrIf} ${IsWin2008R2}");
     expect(template).toContain("${OrIf} ${IsWin2012R2}");
     expect(template).toContain('MessageBox MB_ICONSTOP|MB_YESNO|MB_DEFBUTTON1 "$(dbxWin7InstallerRequired)" IDYES dbx_open_win7_installer');
-    expect(template).toContain('${GetParent} "$EXEPATH" $0');
+    expect(template).toContain('ExecShell "open" "https://github.com/hw10181913/MilierX/releases"');
     // The fixed-runtime build says which systems it targets in the installer
     // title; productName must stay path-safe ("/" is rejected by Tauri).
     expect(template).toContain('!define DBX_WINDOW_TITLE "${PRODUCTNAME} - Windows 7 / Server 2008 R2+"');
-    expect(clientConfig.productName).toBe("DBX");
+    expect(clientConfig.productName).toBe("MilierX");
     expect(fixedRuntimeConfig.productName).toBeUndefined();
-    expect(template).toContain("DBX_${VERSION}_x64-win7-server2008r2-offline-setup.exe?from=${VERSION}");
+    expect(template).not.toContain("DBX_${VERSION}_x64-win7-server2008r2-offline-setup.exe?from=${VERSION}");
     expect(template).not.toContain("win7-server2012r2-offline-setup.exe");
     expect(template).toContain("SetErrorLevel 1633");
     expect(template).toContain("${OrIf} $PassiveMode = 1");
@@ -45,9 +45,9 @@ describe("Windows offline installer template", () => {
 
   it("localizes the Windows 7 package guidance in every installer language", () => {
     expect(template.match(/LangString dbxWin7InstallerRequired/g)).toHaveLength(3);
-    expect(template).toContain("For Windows 7 or Windows Server 2008 R2 and later, use the dedicated Windows 7 / Server 2008 R2+ package.");
-    expect(template).toContain("Windows 7 与 Windows Server 2008 R2 及以上请使用 Windows 7 / Server 2008 R2+ 专用包。");
-    expect(template).toContain("Windows 7 與 Windows Server 2008 R2 及以上請改用 Windows 7 / Server 2008 R2+ 專用套件。");
+    expect(template).toContain("Visit MilierX Releases to check available builds for your system.");
+    expect(template).toContain("请在 MilierX 版本发布页查看适用于当前系统的版本。");
+    expect(template).toContain("請在 MilierX 版本發佈頁查看適用於目前系統的版本。");
   });
 
   it.each([

@@ -11,7 +11,7 @@ function api() {
     listInstalledAgentsLocal: vi.fn<AutomaticAgentDriverApi["listInstalledAgentsLocal"]>().mockResolvedValue([]),
     installAgent: vi.fn<AutomaticAgentDriverApi["installAgent"]>().mockResolvedValue(undefined),
     getAgentJavaRuntimeConfig: vi.fn<AutomaticAgentDriverApi["getAgentJavaRuntimeConfig"]>().mockResolvedValue({ mode: "managed", custom_java_path: null }),
-    reinstallJre: vi.fn<AutomaticAgentDriverApi["reinstallJre"]>().mockResolvedValue(undefined),
+    prepareJdbcRuntime: vi.fn<AutomaticAgentDriverApi["prepareJdbcRuntime"]>().mockResolvedValue(undefined),
   };
 }
 
@@ -26,11 +26,13 @@ describe("automatic database driver installation", () => {
   it.each([
     [{ db_type: "oracle" }, "oracle"],
     [{ db_type: "oracle", driver_profile: "oci" }, "oracle-oci"],
+    [{ db_type: "oracle", driver_profile: " OCI " }, "oracle-oci"],
     [{ db_type: "mongodb", driver_profile: "mongodb-legacy" }, "mongodb"],
     [{ db_type: "impala" }, "hive"],
     [{ db_type: "sqlite", transport_layers: [{ type: "ssh", id: "ssh-1", host: "127.0.0.1", port: 22, user: "test" }] }, "sqlite-worker"],
     [{ db_type: "duckdb" }, "duckdb"],
     [{ db_type: "etcd", driver_profile: "etcd-v2" }, "etcd2"],
+    [{ db_type: "etcd", driver_profile: "ETCD-V2" }, "etcd2"],
     [{ db_type: "iris", driver_profile: "cache" }, "cache"],
     [{ db_type: "bigquery" }, "bigquery"],
   ] satisfies [AutomaticDriverConnection, string][])("downloads the corresponding package for %j", async (config, key) => {
@@ -53,7 +55,7 @@ describe("automatic database driver installation", () => {
     backend.listInstalledAgentsLocal.mockResolvedValue([driver("oracle")]);
     expect(await createAutomaticAgentDriverInstaller(backend).ensure({ db_type: "oracle" })).toBe(false);
     expect(backend.installAgent).not.toHaveBeenCalled();
-    expect(backend.reinstallJre).not.toHaveBeenCalled();
+    expect(backend.prepareJdbcRuntime).not.toHaveBeenCalled();
   });
 
   it("opens progress before download and forwards the operation id", async () => {
@@ -120,7 +122,7 @@ describe("automatic database driver installation", () => {
       await install("jre-operation");
     } });
     expect(await installer.ensure({ db_type: "h2" })).toBe(true);
-    expect(backend.reinstallJre).toHaveBeenCalledExactlyOnceWith("21", "jre-operation");
+    expect(backend.prepareJdbcRuntime).toHaveBeenCalledExactlyOnceWith("21", "jre-operation");
     expect(backend.installAgent).not.toHaveBeenCalled();
   });
 
@@ -129,7 +131,7 @@ describe("automatic database driver installation", () => {
     backend.listInstalledAgentsLocal.mockResolvedValue([driver("h2", { requires_java_runtime: true, jre_installed: false })]);
     backend.getAgentJavaRuntimeConfig.mockResolvedValue({ mode, custom_java_path: mode === "custom" ? "C:\\Java\\bin\\java.exe" : null });
     expect(await createAutomaticAgentDriverInstaller(backend).ensure({ db_type: "h2" })).toBe(false);
-    expect(backend.reinstallJre).not.toHaveBeenCalled();
+    expect(backend.prepareJdbcRuntime).not.toHaveBeenCalled();
     expect(backend.installAgent).not.toHaveBeenCalled();
   });
 });

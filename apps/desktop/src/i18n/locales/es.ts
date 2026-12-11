@@ -11102,6 +11102,8 @@ export default withEnglishFallback({
       full: "Alto riesgo",
     },
     mcpToolset: {
+      milierxTerminal: { title: "Hosts y terminales", description: "Leer la salida de terminales autorizadas y enviar comandos con confirmación individual." },
+      milierxSftp: { title: "Archivos del host", description: "Explorar directorios SFTP en sesiones SSH autorizadas." },
       coreDiscovery: { title: "Descubrimiento y contexto", description: "Enumerar conexiones y bases de datos y obtener el contexto del esquema para el modelo." },
       sqlQuery: { title: "Consulta SQL", description: "Ejecutar consultas y scripts. El riesgo de cada sentencia se clasifica en cada llamada." },
       sqlSession: { title: "Sesiones y transacciones", description: "Mantener una sesión entre llamadas y controlar transacciones." },

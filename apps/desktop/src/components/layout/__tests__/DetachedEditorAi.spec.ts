@@ -136,6 +136,8 @@ function mountShell(detached = true) {
     lastFocusedAuxiliarySurface: ref(null),
     lastFocusedSidebarSurface: ref(false),
     isSpecialPageActive: ref(false),
+    showRemoteMcp: ref(false),
+    milierxSurface: ref("database"),
     settingsStore,
     queryStore,
     activeTab: ref(tab),

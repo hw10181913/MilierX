@@ -51,6 +51,7 @@ const { store, settings, backend } = vi.hoisted(() => ({
     listJdbcLocalBundles: vi.fn(),
     listSshConfigHosts: vi.fn(),
     listInstalledAgentsLocal: vi.fn(),
+    listInstalledAgents: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
   },
 }));
@@ -165,8 +166,17 @@ function saveButton(): HTMLButtonElement | null {
 }
 
 async function saveDialog() {
-  saveButton()?.click();
-  for (let i = 0; i < 12; i++) await nextTick();
+  const button = saveButton();
+  expect(button, "save button should be rendered").not.toBeNull();
+  expect(button!.disabled).toBe(false);
+  const previousSaves = store.updateConnection.mock.calls.length;
+  button!.click();
+  // Driver preparation adds asynchronous inventory checks before persistence.
+  // Wait for the observable save result instead of a fixed number of ticks.
+  await vi.waitFor(() => {
+    expect(store.updateConnection).toHaveBeenCalledTimes(previousSaves + 1);
+    expect(saveButton()).toBeNull();
+  });
 }
 
 beforeEach(() => {
@@ -256,7 +266,9 @@ function tdengineConnection(overrides: Partial<ConnectionConfig> = {}): Connecti
 
 describe("ConnectionDialog TDengine port", () => {
   beforeEach(() => {
-    backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "tdengine", installed: true }]);
+    const drivers = [{ db_type: "tdengine", installed: true }];
+    backend.listInstalledAgentsLocal.mockResolvedValue(drivers);
+    backend.listInstalledAgents.mockResolvedValue(drivers);
   });
 
   it.each([6030, 6031])("keeps port %i after saving and reopening", async (port) => {

@@ -19,6 +19,9 @@ const MCP_BRIDGE_PORT_FILE: &str = "mcp-bridge-port";
 const MCP_EXECUTE_AND_SHOW_SQL_ONLY: &str =
     "UNSUPPORTED_OPERATION: MCP execute-and-show only supports SQL connections.";
 
+#[path = "remote_cancellation.rs"]
+mod remote_cancellation;
+
 #[derive(Deserialize)]
 struct OpenTableRequest {
     connection_name: String,
@@ -377,7 +380,9 @@ pub fn start(app_handle: AppHandle, state: Arc<AppState>, data_dir: PathBuf) {
                     return;
                 }
 
-                if first_line.starts_with("POST /open-table") {
+                if first_line.starts_with("POST /milierx/remote-tool ") {
+                    handle_remote_workspace_tool(&app, &st, body, &mut stream).await;
+                } else if first_line.starts_with("POST /open-table") {
                     handle_open_table(&app, &st, body, &mut stream).await;
                 } else if first_line.starts_with("POST /call-plugin-tool") {
                     handle_call_plugin_tool(&app, &st, body, &mut stream).await;
@@ -1247,6 +1252,127 @@ async fn respond_error(stream: &mut tokio::net::TcpStream, status: &str, message
     let resp =
         format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     let _ = stream.write_all(resp.as_bytes()).await;
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteWorkspaceToolRequest {
+    tool: String,
+    arguments: serde_json::Value,
+}
+
+fn remote_workspace_tool_is_write(tool: &str) -> Result<bool, String> {
+    match tool {
+        "milierx_terminal_list" | "milierx_terminal_read" | "milierx_sftp_list" => Ok(false),
+        "milierx_terminal_send" => Ok(true),
+        _ => Err("Unknown MilierX remote workspace tool".into()),
+    }
+}
+
+async fn ensure_remote_workspace_policy(state: &Arc<AppState>, tool: &str) -> Result<(), String> {
+    let write = remote_workspace_tool_is_write(tool)?;
+    let policy = load_mcp_policy(state).await?;
+    if !dbx_core::mcp_policy::policy_allows_tool(&policy, tool) {
+        return Err("TOOL_OUT_OF_SCOPE: This tool is disabled in MCP settings.".into());
+    }
+    let access = state.storage.load_mcp_access_policy().await?;
+    let required = if write { McpAccessLevel::Write } else { McpAccessLevel::Read };
+    if access.default_access < required || (write && policy.read_only) {
+        return Err("MCP_READ_ONLY: Current MCP settings do not permit this operation.".into());
+    }
+    Ok(())
+}
+
+async fn handle_remote_workspace_tool(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    body: &str,
+    stream: &mut tokio::net::TcpStream,
+) {
+    let request: RemoteWorkspaceToolRequest = match serde_json::from_str(body) {
+        Ok(request) => request,
+        Err(_) => {
+            respond_error(stream, "400 Bad Request", "Invalid remote workspace tool request").await;
+            return;
+        }
+    };
+    if let Err(error) = ensure_remote_workspace_policy(state, &request.tool).await {
+        respond_error(stream, "403 Forbidden", &error).await;
+        return;
+    }
+    // Dropping an MCP request must also abandon its pending desktop approval.
+    let mut disconnected = [0u8; 1];
+    let result = remote_cancellation::until_disconnected(
+        async {
+            let _ = stream.read(&mut disconnected).await;
+        },
+        super::remote_workspace::mcp_tool_call(app, &request.tool, request.arguments),
+    )
+    .await;
+    match result {
+        Ok(result) => respond_json(stream, &result).await,
+        Err(error) => respond_error(stream, "403 Forbidden", &error).await,
+    }
+}
+
+/// Reuses the desktop's one-shot MCP approval queue. Terminal input always asks,
+/// even when the global policy would otherwise allow high-risk tools silently.
+pub(super) async fn approve_remote_terminal_command(
+    app: &AppHandle,
+    session_id: &str,
+    label: &str,
+    command: &str,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<(), String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let (sender, receiver) = oneshot::channel();
+    let generation = {
+        let mut approvals = sql_approvals().lock().map_err(|_| "MCP approval state unavailable")?;
+        if approvals.pending.len() >= 16 {
+            return Err("Too many pending MCP approvals".into());
+        }
+        approvals.pending.insert(id.clone(), sender);
+        approvals.generation
+    };
+    struct PendingRemoteApproval(String);
+    impl Drop for PendingRemoteApproval {
+        fn drop(&mut self) {
+            if let Ok(mut approvals) = sql_approvals().lock() {
+                approvals.pending.remove(&self.0);
+            }
+        }
+    }
+    let _pending = PendingRemoteApproval(id.clone());
+    app.emit_to(
+        "main",
+        "mcp-tool-approval",
+        ToolApprovalEvent {
+            id,
+            kind: "terminal_command".into(),
+            tool: "milierx_terminal_send".into(),
+            plugin: Some("MilierX Terminal".into()),
+            connection_name: Some(label.to_string()),
+            database: None,
+            detail: serde_json::json!({"sessionId":session_id,"target":label,"command":command}).to_string(),
+        },
+    )
+    .map_err(|_| "MCP approval window unavailable")?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    }
+    let answer = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => false,
+        answer = tokio::time::timeout(Duration::from_secs(90), receiver) => matches!(answer, Ok(Ok(SqlApprovalDecision::Once))),
+    };
+    if !answer {
+        return Err("TOOL_BLOCKED: Terminal command approval denied, expired or cancelled.".into());
+    }
+    if sql_approvals().lock().map(|approvals| approvals.generation != generation).unwrap_or(true) {
+        return Err("TOOL_BLOCKED: Approval revoked by policy change.".into());
+    }
+    let state = app.state::<Arc<AppState>>();
+    ensure_remote_workspace_policy(&state, "milierx_terminal_send").await
 }
 
 async fn resolve_connection(

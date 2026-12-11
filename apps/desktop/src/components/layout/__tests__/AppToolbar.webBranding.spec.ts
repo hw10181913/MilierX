@@ -134,6 +134,61 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     document.body.innerHTML = "";
   });
 
+  it.each([false, true])("uses host and terminal actions in the remote workspace and emits their events (desktop=%s)", async (desktop) => {
+    mockIsTauriRuntime = desktop;
+    const newHost = vi.fn();
+    const newTerminal = vi.fn();
+    const { host, unmount } = mount({ workspaceMode: "remote", canNewQuery: true, onNewConnection: newHost, onNewQuery: newTerminal });
+    await nextTick();
+    const hostAction = host.querySelector<HTMLButtonElement>('[data-toolbar-item="newConnection"]')!;
+    const terminalAction = host.querySelector<HTMLButtonElement>('[data-toolbar-item="newQuery"]')!;
+    expect(hostAction.textContent).toContain("新建主机");
+    expect(terminalAction.textContent).toContain("新建终端");
+    hostAction.click();
+    terminalAction.click();
+    await nextTick();
+    expect(newHost).toHaveBeenCalledOnce();
+    expect(newTerminal).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it.each([
+    ["ai", 'button[data-toolbar-item="ai"]', "onToggleAi"],
+    ["history", 'button[data-toolbar-item="history"]', "onToggleHistory"],
+    ["sqlLibrary", 'button[data-toolbar-item="sqlLibrary"]', "onToggleSqlLibrary"],
+    ["settings", 'button[data-toolbar-item="settings"]', "onOpenSettings"],
+    ["driverManager", 'button[data-toolbar-item="driverManager"]', "onOpenDriverStore"],
+    ["pluginCenter", '[data-toolbar-item="pluginCenter"] button', "onOpenPluginCenter"],
+  ])("keeps the %s toolbar action interactive in the remote workspace", async (_name, selector, event) => {
+    mockIsTauriRuntime = true;
+    const callback = vi.fn();
+    const { host, unmount } = mount({ workspaceMode: "remote", [event]: callback });
+    await nextTick();
+    const action = host.querySelector<HTMLButtonElement>(selector);
+    expect(action).not.toBeNull();
+    expect(action?.disabled).toBe(false);
+    action!.click();
+    await nextTick();
+    expect(callback).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it.each([
+    [undefined, false],
+    ["database", false],
+    [undefined, true],
+    ["database", true],
+  ] as const)("preserves database action labels for workspace mode %s (desktop=%s)", async (workspaceMode, desktop) => {
+    mockIsTauriRuntime = desktop;
+    const { host, unmount } = mount({ workspaceMode, canNewQuery: true });
+    await nextTick();
+    expect(host.querySelector('[data-toolbar-item="newConnection"]')?.textContent).toContain("New Connection");
+    expect(host.querySelector('[data-toolbar-item="newQuery"]')?.textContent).toContain("New Query");
+    expect(host.textContent).not.toContain("新建主机");
+    expect(host.textContent).not.toContain("新建终端");
+    unmount();
+  });
+
   it("renders the MilierX brand on the left without an upstream website link", async () => {
     mockIsTauriRuntime = false;
     const { host, unmount } = mount();

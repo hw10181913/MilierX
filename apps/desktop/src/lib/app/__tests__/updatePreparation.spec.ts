@@ -149,7 +149,7 @@ describe("update restart preparation", () => {
       // The raw message must survive the webview hop without a "Error: " prefix.
       expect((failure as Error).message.startsWith("请先关闭「数据传输」后再更新。")).toBe(true);
       // And the user must learn the dialog is not in the window showing the error.
-      expect((failure as Error).message).toContain("另一个 DBX 窗口");
+      expect((failure as Error).message).toContain("另一个 MilierX 窗口");
     } finally {
       i18n.global.locale.value = previousLocale;
       main.dispose();

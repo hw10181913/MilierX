@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 
 describe("manual update check in settings when toolbar entry is hidden (#16430)", () => {
-  it("runs app update checks from Settings without showing the toolbar entry or forcing the modal open", async () => {
+  it("keeps settings checks usable while MilierX blocks the upstream application replacement channel", async () => {
     const updateCheckCalls: string[] = [];
     vi.stubGlobal(
       "EventSource",
@@ -71,6 +71,7 @@ describe("manual update check in settings when toolbar entry is hidden (#16430)"
     const pinia = createPinia();
     setActivePinia(pinia);
     const settings = useSettingsStore();
+    await settings.initEditorSettings();
     settings.editorSettings.toolbarItems.checkUpdates = false;
     settings.editorSettings.autoUpdateApp = false;
 
@@ -86,7 +87,7 @@ describe("manual update check in settings when toolbar entry is hidden (#16430)"
     expect(container.querySelector("[data-toolbar-update-trigger]")).toBeNull();
     expect(updateCheckCalls).toHaveLength(0);
 
-    findSidebar()!.emit("openSettings", "updates");
+    findSidebar()!.emit("open-settings", "updates");
     await nextTick();
 
     const checkLabel = i18n.global.t("settings.checkUpdates");
@@ -95,29 +96,28 @@ describe("manual update check in settings when toolbar entry is hidden (#16430)"
 
     findCheckButton()!.click();
 
-    await vi.waitFor(() => expect(updateCheckCalls).toHaveLength(1), { timeout: 5000 });
     await vi.waitFor(() => expect(findCheckButton()?.disabled).toBe(false), { timeout: 5000 });
-    await vi.waitFor(() => expect(container?.textContent).toContain("1.2.0"), { timeout: 5000 });
-    expect(container.textContent).toContain(i18n.global.t("settings.updateAll"));
+    expect(updateCheckCalls).toHaveLength(0);
+    expect(container.textContent).not.toContain("1.2.0");
     expect(container.querySelector("[data-toolbar-update-trigger]")).toBeNull();
     expect(document.body.querySelector("[data-update-scroll-region]")).toBeNull();
 
-    // Clicking the ChangelogPanel "Check for updates" button in Settings also runs a manual check.
+    // Changelog checks follow the same MilierX policy.
     const changelogCheckLabel = i18n.global.t("updates.check");
     const changelogCheckButton = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-settings-search-id="updates"] button')).find((button) => button.textContent?.trim() === changelogCheckLabel);
     expect(changelogCheckButton).toBeDefined();
     changelogCheckButton!.click();
-    await vi.waitFor(() => expect(updateCheckCalls).toHaveLength(2), { timeout: 5000 });
     await vi.waitFor(() => expect(findCheckButton()?.disabled).toBe(false), { timeout: 5000 });
+    expect(updateCheckCalls).toHaveLength(0);
 
-    // Clicking the DBX row in Settings opens the Update Center and re-checks updates even while hidden.
+    // The update center stays available without fetching or offering an upstream app.
     const updateClientLabel = i18n.global.t("settings.updateClient");
     const clientRowButton = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-settings-search-id="updates"] button')).find((button) => button.textContent?.includes(updateClientLabel));
     expect(clientRowButton).toBeDefined();
     clientRowButton!.click();
 
     await vi.waitFor(() => expect(document.body.querySelector("[data-update-scroll-region]")).not.toBeNull(), { timeout: 5000 });
-    await vi.waitFor(() => expect(updateCheckCalls).toHaveLength(3), { timeout: 5000 });
-    expect(document.body.textContent).toContain("Manual check release notes");
+    expect(updateCheckCalls).toHaveLength(0);
+    expect(document.body.textContent).not.toContain("Manual check release notes");
   });
 });

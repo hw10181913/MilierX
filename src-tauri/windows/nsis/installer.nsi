@@ -542,9 +542,9 @@ LangString dbxFileWriteError ${LANG_TRADCHINESE} "$DbxFailedFile$\r$\n$\r$\n$(db
 LangString dbxManualInstallFallback ${LANG_ENGLISH} "Yes: open the installer folder and exit. No: retry. Cancel: stop installation."
 LangString dbxManualInstallFallback ${LANG_SIMPCHINESE} "“是”：打开安装包目录并退出；“否”：重试；“取消”：停止安装。"
 LangString dbxManualInstallFallback ${LANG_TRADCHINESE} "「是」：開啟安裝套件目錄並結束；「否」：重試；「取消」：停止安裝。"
-LangString dbxWin7InstallerRequired ${LANG_ENGLISH} "This installer needs Windows 10 or later. For Windows 7 or Windows Server 2008 R2 and later, use the dedicated Windows 7 / Server 2008 R2+ package.$\r$\n$\r$\nOpen the download now?"
-LangString dbxWin7InstallerRequired ${LANG_SIMPCHINESE} "此安装包需要 Windows 10 或更高版本。Windows 7 与 Windows Server 2008 R2 及以上请使用 Windows 7 / Server 2008 R2+ 专用包。$\r$\n$\r$\n是否立即打开下载地址？"
-LangString dbxWin7InstallerRequired ${LANG_TRADCHINESE} "此安裝套件需要 Windows 10 或更新版本。Windows 7 與 Windows Server 2008 R2 及以上請改用 Windows 7 / Server 2008 R2+ 專用套件。$\r$\n$\r$\n是否立即開啟下載網址？"
+LangString dbxWin7InstallerRequired ${LANG_ENGLISH} "This MilierX installer needs Windows 10 or later. Visit MilierX Releases to check available builds for your system.$\r$\n$\r$\nOpen MilierX Releases now?"
+LangString dbxWin7InstallerRequired ${LANG_SIMPCHINESE} "此 MilierX 安装包需要 Windows 10 或更高版本。请在 MilierX 版本发布页查看适用于当前系统的版本。$\r$\n$\r$\n是否立即打开 MilierX 版本发布页？"
+LangString dbxWin7InstallerRequired ${LANG_TRADCHINESE} "此 MilierX 安裝套件需要 Windows 10 或更新版本。請在 MilierX 版本發佈頁查看適用於目前系統的版本。$\r$\n$\r$\n是否立即開啟 MilierX 版本發佈頁？"
 FileErrorText "$(dbxFileWriteErrorNoIgnore)" "$(dbxFileWriteErrorNoIgnore)"
 
 LangString dbxElevationFailed ${LANG_ENGLISH} "Administrator permission is required to install MilierX in this folder. Permission was denied or the elevated installer could not be started."
@@ -804,11 +804,9 @@ Function .onInit
       Quit
 
       dbx_open_win7_installer:
-        ; Derive the releases root from the installer path so installers served
-        ; from mirrors or the GitHub release page download from the same host.
-        ${GetParent} "$EXEPATH" $0
-        ${GetParent} "$0" $0
-        ExecShell "open" "$0/v${VERSION}/DBX_${VERSION}_x64-win7-server2008r2-offline-setup.exe?from=${VERSION}"
+        ; MilierX publishes its own builds. The local installer directory is
+        ; not a download URL and must not point users to an upstream package.
+        ExecShell "open" "https://github.com/hw10181913/MilierX/releases"
         SetErrorLevel 1633
         Quit
     ${EndIf}
