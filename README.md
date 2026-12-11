@@ -7,7 +7,7 @@ MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台�
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
 
-项目仓库：[hw10181913/MilierX](https://github.com/hw10181913/MilierX)；安装包与版本发布：[Releases](https://github.com/hw10181913/MilierX/releases)。仓库为私有，需要获得访问权限。
+项目仓库：[hw10181913/MilierX](https://github.com/hw10181913/MilierX)。Windows 安装包和便携版可在 [GitHub Releases](https://github.com/hw10181913/MilierX/releases) 下载。
 
 ## 开发
 
@@ -35,11 +35,11 @@ pnpm build:milierx
 
 ## 在线升级
 
-从 0.1.2 开始，Windows 安装版和便携版可以在更新中心检查并下载 MilierX 的签名升级包，然后选择「重启并更新」。0.1.1 及更早版本需要先从私有 Releases 下载并手动升级一次。
+从 0.1.2 开始，Windows 安装版和便携版可以在更新中心检查并下载 MilierX 的签名升级包，然后选择「重启并更新」。0.1.1 及更早版本需要先从 GitHub Releases 下载并手动升级一次。
 
-首次使用时，打开「设置 → 更新 → 更新中心 → GitHub 更新授权」。在 GitHub 创建仅授权 `hw10181913/MilierX` 且拥有 `Contents: Read-only` 权限的细粒度令牌，然后在应用内保存。授权保存在 Windows 凭据管理器中，可在更新中心更换或移除。
+0.1.2 至 0.1.4 的应用内更新仍需配置 GitHub 授权。要直接下载安装包，可访问 GitHub Releases。
 
-更新日志和历史版本读取同一私有仓库的已发布记录，包含预览版。桌面版在未配置授权或无法连接 GitHub 时显示随安装包提供的历史记录。浏览器版通过 GitHub 发布页查看版本列表。
+更新日志和历史版本读取 MilierX 的已发布记录，包含预览版。0.1.4 桌面版在未配置授权或无法连接 GitHub 时显示随安装包提供的历史记录。浏览器版通过 GitHub 发布页查看版本列表。
 
 打包前可使用已授权的 GitHub CLI 运行 `python scripts/milierx-release-history.py`，刷新随包提供的历史记录。
 
@@ -79,4 +79,4 @@ AI 结合当前会话资料提出命令，每条命令需手动确认后发送�
 
 用户报告的 Oracle `ORA-12514`（服务名未注册）及备用描述符 `ORA-12505`（SID 未识别）连接问题仍未解决，尚无目标服务端的成功连接验收；本轮主机与终端升级不包含对此问题的修复声明。
 
-MilierX 基于 [t8y2/dbx](https://github.com/t8y2/dbx) 开发，上游介绍见 [README.dbx-upstream.md](README.dbx-upstream.md)，来源与许可信息保存在 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
+MilierX 基于 [t8y2/dbx](https://github.com/t8y2/dbx) 开发，上游介绍见 [README.dbx-upstream.md](README.dbx-upstream.md)，项目源码沿用 [Apache License 2.0](LICENSE)，上游贡献与随附材料的许可声明见 [NOTICE](NOTICE)。
