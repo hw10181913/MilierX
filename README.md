@@ -2,7 +2,7 @@
 
 MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台，以 dbx 源码为基础整合远程运维流程。
 
-- 版本 0.1.4（Windows x64）
+- 版本 0.1.5（Windows x64）
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
@@ -37,9 +37,9 @@ pnpm build:milierx
 
 从 0.1.2 开始，Windows 安装版和便携版可以在更新中心检查并下载 MilierX 的签名升级包，然后选择「重启并更新」。0.1.1 及更早版本需要先从 GitHub Releases 下载并手动升级一次。
 
-0.1.2 至 0.1.4 的应用内更新仍需配置 GitHub 授权。要直接下载安装包，可访问 GitHub Releases。
+从 0.1.5 开始，更新中心可直接检查和下载公开的 GitHub Release。旧版本可从 GitHub Releases 手动升级至 0.1.5。
 
-更新日志和历史版本读取 MilierX 的已发布记录，包含预览版。0.1.4 桌面版在未配置授权或无法连接 GitHub 时显示随安装包提供的历史记录。浏览器版通过 GitHub 发布页查看版本列表。
+更新日志和历史版本读取 MilierX 的已发布记录，包含预览版。桌面版无法连接 GitHub 时显示随安装包提供的历史记录。浏览器版通过 GitHub 发布页查看版本列表。
 
 打包前可使用已授权的 GitHub CLI 运行 `python scripts/milierx-release-history.py`，刷新随包提供的历史记录。
 

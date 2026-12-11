@@ -386,34 +386,12 @@ impl PendingUpdateState {
 }
 
 #[tauri::command]
-pub fn update_github_access_configured() -> Result<bool, String> {
-    Ok(UPDATER_SUPPORTED && update_github::saved_token()?.is_some())
-}
-
-#[tauri::command]
-pub async fn save_update_github_token(window: tauri::WebviewWindow, token: String) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("请在主窗口配置 GitHub 更新授权。".into());
-    }
-    require_milierx_update_channel()?;
-    update_github::save_token(token).await
-}
-
-#[tauri::command]
-pub fn clear_update_github_token(window: tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("请在主窗口配置 GitHub 更新授权。".into());
-    }
-    update_github::clear_token()
-}
-
-#[tauri::command]
 pub async fn check_for_updates(channel: Option<UpdateChannel>) -> Result<UpdateInfo, String> {
     require_milierx_update_channel()?;
     let channel = channel.unwrap_or_default();
     let portable_mode = crate::data_dir::is_portable_mode();
     let current = Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
-    let offer = GitHub::configured()?.latest(channel, portable_mode, std::env::consts::ARCH).await?;
+    let offer = GitHub::new()?.latest(channel, portable_mode, std::env::consts::ARCH).await?;
     let update_available = offer.as_ref().is_some_and(|offer| offer.version > current);
     let release_url =
         offer.as_ref().map(|offer| offer.release_url()).unwrap_or_else(|| update_github::RELEASES_URL.into());
@@ -589,7 +567,7 @@ pub async fn download_update(
         let cache_root = update_cache::root(&app)?;
         update_cache::discard(&cache_root)?;
         update_cache::ensure_writable(&cache_root)?;
-        let github = GitHub::configured()?;
+        let github = GitHub::new()?;
         let offer = wait_for_download_step(
             github.latest(channel, portable_mode, std::env::consts::ARCH),
             &cancellation, Duration::from_secs(30), "Update check timed out.".into(),

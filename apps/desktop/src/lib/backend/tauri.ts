@@ -3998,10 +3998,6 @@ export async function checkForUpdates(_locale?: string, _source?: UpdateDownload
   return invoke("check_for_updates", { channel });
 }
 
-export const updateGithubAccessConfigured = () => invoke<boolean>("update_github_access_configured");
-export const saveUpdateGithubToken = (token: string) => invoke<void>("save_update_github_token", { token });
-export const clearUpdateGithubToken = () => invoke<void>("clear_update_github_token");
-
 export async function fetchChangelog(_lang?: string): Promise<import("@/lib/app/changelog").ChangelogData> {
   return invoke("fetch_changelog");
 }

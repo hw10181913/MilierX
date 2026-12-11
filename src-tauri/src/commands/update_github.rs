@@ -15,53 +15,6 @@ const RELEASE_PAGE_SIZE: usize = 100;
 const CHANGELOG_TIMEOUT: Duration = Duration::from_secs(8);
 const BUNDLED_CHANGELOG: &str = include_str!("milierx-release-history.json");
 
-#[cfg(target_os = "windows")]
-fn credential() -> Result<keyring::Entry, String> {
-    keyring::Entry::new("com.milier.milierx.updater", "github-release-reader")
-        .map_err(|_| "无法打开 Windows 凭据管理器。".into())
-}
-
-pub(super) fn saved_token() -> Result<Option<String>, String> {
-    #[cfg(target_os = "windows")]
-    return match credential()?.get_password() {
-        Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(_) => Err("无法读取 Windows 凭据管理器中的 GitHub 更新令牌。".into()),
-    };
-    #[cfg(not(target_os = "windows"))]
-    Ok(None)
-}
-
-pub(super) async fn save_token(token: String) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let token = token.trim();
-        if token.is_empty()
-            || token.len() > 512
-            || !token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            return Err("请输入有效的 GitHub 访问令牌。".into());
-        }
-        GitHub::new(token.to_owned())?.releases().await?;
-        credential()?.set_password(token).map_err(|_| "无法保存 GitHub 更新令牌。".into())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = token;
-        Err("MilierX 在线升级目前适用于 Windows。".into())
-    }
-}
-
-pub(super) fn clear_token() -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    return match credential()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("无法移除 GitHub 更新令牌。".into()),
-    };
-    #[cfg(not(target_os = "windows"))]
-    Ok(())
-}
-
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -127,7 +80,7 @@ impl PublishedChangelog {
 }
 
 pub(super) async fn changelog() -> Result<PublishedChangelog, String> {
-    if let Ok(github) = GitHub::configured() {
+    if let Ok(github) = GitHub::new() {
         if let Ok(Ok(history)) = tokio::time::timeout(CHANGELOG_TIMEOUT, github.changelog()).await {
             return Ok(history);
         }
@@ -143,7 +96,7 @@ pub(super) async fn changelog_release(tag: &str) -> Result<PublishedRelease, Str
     if tag.is_empty() || tag == "." || tag == ".." {
         return Err("发布标签无效。".into());
     }
-    let live_result = match GitHub::configured() {
+    let live_result = match GitHub::new() {
         Ok(github) => tokio::time::timeout(CHANGELOG_TIMEOUT, github.changelog_release(tag))
             .await
             .unwrap_or_else(|_| Err("GitHub 发布说明读取超时。".into())),
@@ -207,7 +160,7 @@ fn select_offer(
 ) -> Result<Option<Offer>, String> {
     let mut best: Option<Offer> = None;
     for release in releases {
-        if release.draft || (channel == UpdateChannel::Stable && release.prerelease) {
+        if release.draft || release.published_at.is_none() || (channel == UpdateChannel::Stable && release.prerelease) {
             continue;
         }
         let Some(version) = release.tag_name.strip_prefix('v').and_then(|tag| Version::parse(tag).ok()) else {
@@ -244,18 +197,10 @@ fn select_offer(
 
 pub(super) struct GitHub {
     client: Client,
-    authorization: header::HeaderValue,
 }
 
 impl GitHub {
-    pub fn configured() -> Result<Self, String> {
-        Self::new(saved_token()?.ok_or("请在更新中心配置 GitHub 授权后检查更新。")?)
-    }
-
-    fn new(token: String) -> Result<Self, String> {
-        let mut authorization =
-            header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "GitHub 更新令牌格式无效。")?;
-        authorization.set_sensitive(true);
+    pub fn new() -> Result<Self, String> {
         let mut builder = Client::builder()
             .user_agent("MilierX-Updater")
             .https_only(true)
@@ -267,13 +212,12 @@ impl GitHub {
             builder = builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| "系统代理设置无效。")?);
         }
         let client = builder.build().map_err(|_| "无法创建 GitHub 更新连接。")?;
-        Ok(Self { client, authorization })
+        Ok(Self { client })
     }
 
     async fn request(&self, url: Url, accept: &'static str) -> Result<Response, String> {
         self.client
             .get(url)
-            .header(header::AUTHORIZATION, self.authorization.clone())
             .header(header::ACCEPT, accept)
             .header("X-GitHub-Api-Version", "2022-11-28")
             .send()
@@ -355,7 +299,7 @@ impl GitHub {
             .and_then(|value| Url::parse(value).ok())
             .filter(allowed_asset_redirect)
             .ok_or("GitHub 返回了无效的更新下载地址。")?;
-        // The signed CDN URL authorizes the download. The GitHub token stays on api.github.com.
+        // GitHub returns a short-lived CDN URL for the release attachment.
         let download = self.client.get(location).send().await.map_err(|_| "无法连接 GitHub 附件下载服务。")?;
         checked_response(download)
     }
@@ -379,8 +323,9 @@ fn allowed_asset_redirect(url: &Url) -> bool {
 fn checked_response(response: Response) -> Result<Response, String> {
     match response.status() {
         StatusCode::OK => Ok(response),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
-            Err("GitHub 更新访问失败，请检查令牌有效期及 MilierX 仓库的 Contents 读取权限。".into())
+        StatusCode::TOO_MANY_REQUESTS => Err("GitHub 接口请求过于频繁，请稍后重试。".into()),
+        StatusCode::FORBIDDEN if response.headers().get("x-ratelimit-remaining").is_some_and(|value| value == "0") => {
+            Err("GitHub 接口请求过于频繁，请稍后重试。".into())
         }
         status => Err(format!("GitHub 更新请求失败（HTTP {}）。", status.as_u16())),
     }
@@ -396,6 +341,7 @@ mod tests {
         let release = |version: &str, draft, prerelease, signature_state| {
             json!({
                 "tag_name": format!("v{version}"), "draft": draft, "prerelease": prerelease, "body": null,
+                "published_at": "2026-12-11T00:00:00Z",
                 "assets": [
                     { "id": 50, "name": format!("MilierX_{version}_x64-setup.exe"), "state": "uploaded" },
                     { "id": 51, "name": format!("MilierX_{version}_x64-setup.exe.sig"), "state": signature_state }

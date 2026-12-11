@@ -6593,7 +6593,7 @@ watch(
           :update-check-message="updateCheckMessage"
           :checking-updates="checkingUpdates"
           :update-check-failed="updateCheckFailed"
-          :private-github-updates="isDesktop && isWindows() && !isDetachedWindowContext"
+          :can-check-app-updates="isDesktop && isWindows() && !isDetachedWindowContext"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
           :download-version="downloadVersion"
