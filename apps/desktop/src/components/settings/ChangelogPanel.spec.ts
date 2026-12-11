@@ -135,6 +135,30 @@ describe("ChangelogPanel lazy release bodies", () => {
     expect(container.textContent).toContain("MilierX 预览版发布说明");
   });
 
+  it("shows bundled version history without a load error and refreshes to the live history", async () => {
+    changelogMocks.fetchChangelogIndex.mockResolvedValueOnce({
+      updatedAt: "2026-12-11",
+      releases: [entry("v0.1.3")],
+      source: "bundled",
+    });
+    changelogMocks.fetchChangelogIndex.mockResolvedValueOnce({
+      updatedAt: "2026-12-11",
+      releases: [entry("v0.1.4"), entry("v0.1.3")],
+    });
+    const container = await mountPanel();
+    const bundledNotice = i18n.global.t("settings.changelogBundledHistory");
+    expect(container.textContent).toContain(bundledNotice);
+    expect(releaseRows(container)).toHaveLength(1);
+    expect(container.textContent).not.toContain(i18n.global.t("settings.changelogLoadFailed"));
+
+    const retryLabel = i18n.global.t("settings.changelogRetry");
+    Array.from(container.querySelectorAll("button")).find((button) => button.getAttribute("aria-label") === retryLabel)?.click();
+    await flushPanel();
+
+    expect(releaseRows(container)).toHaveLength(2);
+    expect(container.textContent).not.toContain(bundledNotice);
+  });
+
   it("surfaces a body load failure with a retry that renders the notes", async () => {
     changelogMocks.fetchChangelogRelease.mockRejectedValueOnce(new Error("offline"));
     const container = await mountPanel();

@@ -41,6 +41,7 @@ const emit = defineEmits<{
 
 const loading = ref(false);
 const error = ref("");
+const showingBundledHistory = ref(false);
 /** Version rows only; release bodies are fetched per version when expanded. */
 const entries = ref<ChangelogReleaseSummary[]>([]);
 const visibleCount = ref(PAGE_SIZE);
@@ -180,12 +181,14 @@ async function load(force = false) {
     const data = await fetchChangelogIndex(lang);
     if (!loadRequest.isCurrent(requestId)) return;
     entries.value = data.releases;
+    showingBundledHistory.value = data.source === "bundled";
     loadedLang.value = lang;
     visibleCount.value = PAGE_SIZE;
     resetReleaseBodies();
   } catch (e: any) {
     if (!loadRequest.isCurrent(requestId)) return;
     entries.value = [];
+    showingBundledHistory.value = false;
     loadedLang.value = null;
     resetReleaseBodies();
     error.value = e?.message || String(e);
@@ -248,6 +251,7 @@ watch(changelogLang, (lang) => {
     <p v-else-if="!entries.length" class="mt-4 text-sm text-muted-foreground">{{ t("settings.changelogEmpty") }}</p>
 
     <div v-else class="mt-4 space-y-2">
+      <p v-if="showingBundledHistory" class="text-xs text-muted-foreground">{{ t("settings.changelogBundledHistory") }}</p>
       <div v-for="release in visibleReleases" :key="release.tag" class="relative overflow-hidden rounded-md border bg-muted/20" :class="isLatestRelease(release.tag) ? 'border-primary/35' : ''">
         <button type="button" class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-expanded="isExpanded(release.tag)" @click="toggleRelease(release.tag)">
           <Badge variant="secondary" class="shrink-0 gap-1 font-mono text-[11px]">

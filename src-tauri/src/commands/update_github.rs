@@ -12,6 +12,8 @@ const REPOSITORY_API: &str = "https://api.github.com/repos/hw10181913/MilierX";
 pub(super) const RELEASES_URL: &str = "https://github.com/hw10181913/MilierX/releases";
 const MAX_RELEASE_LIST_BYTES: usize = 8 * 1024 * 1024;
 const RELEASE_PAGE_SIZE: usize = 100;
+const CHANGELOG_TIMEOUT: Duration = Duration::from_secs(8);
+const BUNDLED_CHANGELOG: &str = include_str!("milierx-release-history.json");
 
 #[cfg(target_os = "windows")]
 fn credential() -> Result<keyring::Entry, String> {
@@ -71,18 +73,83 @@ struct Release {
     assets: Vec<Asset>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct PublishedRelease {
     #[serde(flatten)]
     summary: ChangelogReleaseSummary,
     markdown: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PublishedChangelog {
     updated_at: String,
     releases: Vec<PublishedRelease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<ChangelogSource>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ChangelogSource {
+    Bundled,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PublishedChangelogIndex {
+    #[serde(flatten)]
+    index: ChangelogIndex,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<ChangelogSource>,
+}
+
+impl PublishedChangelog {
+    fn bundled() -> Result<Self, String> {
+        let mut history: Self = serde_json::from_str(BUNDLED_CHANGELOG)
+            .map_err(|_| "安装包内的 MilierX 发布记录无效。")?;
+        history.source = Some(ChangelogSource::Bundled);
+        Ok(history)
+    }
+
+    fn index(self) -> PublishedChangelogIndex {
+        PublishedChangelogIndex {
+            index: ChangelogIndex {
+                updated_at: self.updated_at,
+                releases: self.releases.into_iter().map(|release| release.summary).collect(),
+            },
+            source: self.source,
+        }
+    }
+
+    fn release(self, tag: &str) -> Option<PublishedRelease> {
+        self.releases.into_iter().find(|release| release.summary.tag == tag)
+    }
+}
+
+pub(super) async fn changelog() -> Result<PublishedChangelog, String> {
+    if let Ok(github) = GitHub::configured() {
+        if let Ok(Ok(history)) = tokio::time::timeout(CHANGELOG_TIMEOUT, github.changelog()).await {
+            return Ok(history);
+        }
+    }
+    PublishedChangelog::bundled()
+}
+
+pub(super) async fn changelog_index() -> Result<PublishedChangelogIndex, String> {
+    Ok(changelog().await?.index())
+}
+
+pub(super) async fn changelog_release(tag: &str) -> Result<PublishedRelease, String> {
+    if tag.is_empty() || tag == "." || tag == ".." {
+        return Err("发布标签无效。".into());
+    }
+    let live_result = match GitHub::configured() {
+        Ok(github) => tokio::time::timeout(CHANGELOG_TIMEOUT, github.changelog_release(tag))
+            .await
+            .unwrap_or_else(|_| Err("GitHub 发布说明读取超时。".into())),
+        Err(error) => Err(error),
+    };
+    live_result.or_else(|error| PublishedChangelog::bundled()?.release(tag).ok_or(error))
 }
 
 impl Release {
@@ -248,26 +315,16 @@ impl GitHub {
         Ok(published_releases(releases))
     }
 
-    pub async fn changelog_index(&self) -> Result<ChangelogIndex, String> {
-        let releases = self.release_history().await?;
-        Ok(ChangelogIndex {
-            updated_at: releases.first().and_then(|release| release.published_at.clone()).unwrap_or_default(),
-            releases: releases.iter().map(Release::summary).collect(),
-        })
-    }
-
-    pub async fn changelog(&self) -> Result<PublishedChangelog, String> {
+    async fn changelog(&self) -> Result<PublishedChangelog, String> {
         let releases = self.release_history().await?;
         Ok(PublishedChangelog {
             updated_at: releases.first().and_then(|release| release.published_at.clone()).unwrap_or_default(),
             releases: releases.into_iter().map(Release::changelog).collect(),
+            source: None,
         })
     }
 
-    pub async fn changelog_release(&self, tag: &str) -> Result<PublishedRelease, String> {
-        if tag.is_empty() || tag == "." || tag == ".." {
-            return Err("发布标签无效。".into());
-        }
+    async fn changelog_release(&self, tag: &str) -> Result<PublishedRelease, String> {
         let mut url = Url::parse(&format!("{REPOSITORY_API}/releases/tags/")).map_err(|error| error.to_string())?;
         url.path_segments_mut().map_err(|_| "发布地址无效。")?.pop_if_empty().push(tag);
         let release: Release = self.release_json(url).await?;

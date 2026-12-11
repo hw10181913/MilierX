@@ -12792,6 +12792,7 @@ export default {
     officialDocs: "Official docs",
     changelogTitle: "Changelog",
     changelogDescription: "Browse published MilierX versions and release notes.",
+    changelogBundledHistory: "Showing the release history included with this installation.",
     changelogLoading: "Loading changelog...",
     changelogLoadFailed: "Failed to load changelog.",
     changelogEmpty: "No changelog entries yet.",

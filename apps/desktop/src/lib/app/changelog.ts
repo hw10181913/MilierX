@@ -30,11 +30,13 @@ export type ChangelogReleaseSummary = {
 export type ChangelogIndexData = {
   updatedAt: string;
   releases: ChangelogReleaseSummary[];
+  source?: "bundled";
 };
 
 export type ChangelogData = {
   updatedAt: string;
   releases: ChangelogRelease[];
+  source?: "bundled";
 };
 
 export type ChangelogLang = "en" | "cn";
@@ -122,6 +124,7 @@ async function loadChangelogIndex(lang: ChangelogLang): Promise<ChangelogIndexDa
 
   return {
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : "",
+    source: data.source === "bundled" ? data.source : undefined,
     releases: data.releases.filter((release) => release && typeof release.tag === "string"),
   };
 }
@@ -153,6 +156,7 @@ async function loadChangelog(lang: ChangelogLang): Promise<ChangelogData> {
 
   return {
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : "",
+    source: data.source === "bundled" ? data.source : undefined,
     releases: data.releases.filter((release) => release && typeof release.tag === "string"),
   };
 }

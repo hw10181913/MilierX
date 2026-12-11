@@ -439,17 +439,17 @@ pub async fn check_for_updates(channel: Option<UpdateChannel>) -> Result<UpdateI
 
 #[tauri::command]
 pub(crate) async fn fetch_changelog() -> Result<update_github::PublishedChangelog, String> {
-    GitHub::configured()?.changelog().await
+    update_github::changelog().await
 }
 
 #[tauri::command]
-pub async fn fetch_changelog_index() -> Result<dbx_core::changelog::ChangelogIndex, String> {
-    GitHub::configured()?.changelog_index().await
+pub(crate) async fn fetch_changelog_index() -> Result<update_github::PublishedChangelogIndex, String> {
+    update_github::changelog_index().await
 }
 
 #[tauri::command]
 pub(crate) async fn fetch_changelog_release(tag: String) -> Result<update_github::PublishedRelease, String> {
-    GitHub::configured()?.changelog_release(&tag).await
+    update_github::changelog_release(&tag).await
 }
 
 #[tauri::command]

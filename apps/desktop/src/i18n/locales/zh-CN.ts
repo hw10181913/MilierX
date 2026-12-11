@@ -12751,6 +12751,7 @@ export default withEnglishFallback({
     officialDocs: "官方文档",
     changelogTitle: "更新日志",
     changelogDescription: "查看 MilierX 已发布版本及更新说明。",
+    changelogBundledHistory: "正在显示随安装包提供的发布记录。",
     changelogLoading: "正在加载更新日志...",
     changelogLoadFailed: "加载更新日志失败。",
     changelogEmpty: "暂无更新日志。",

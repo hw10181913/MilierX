@@ -2,7 +2,7 @@
 
 MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台，以 dbx 源码为基础整合远程运维流程。
 
-- 版本 0.1.3（Windows x64）
+- 版本 0.1.4（Windows x64）
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
@@ -39,7 +39,9 @@ pnpm build:milierx
 
 首次使用时，打开「设置 → 更新 → 更新中心 → GitHub 更新授权」。在 GitHub 创建仅授权 `hw10181913/MilierX` 且拥有 `Contents: Read-only` 权限的细粒度令牌，然后在应用内保存。授权保存在 Windows 凭据管理器中，可在更新中心更换或移除。
 
-更新日志和历史版本读取同一私有仓库的已发布记录，包含预览版。浏览器版通过 GitHub 发布页查看版本列表。
+更新日志和历史版本读取同一私有仓库的已发布记录，包含预览版。桌面版在未配置授权或无法连接 GitHub 时显示随安装包提供的历史记录。浏览器版通过 GitHub 发布页查看版本列表。
+
+打包前可使用已授权的 GitHub CLI 运行 `python scripts/milierx-release-history.py`，刷新随包提供的历史记录。
 
 维护者在生成 Windows NSIS 安装包后运行 `python scripts/milierx-package-update.py`，发布安装包、便携 ZIP 和各自的 `.sig`。签名私钥由 `TAURI_SIGNING_PRIVATE_KEY_PATH` 或 `TAURI_SIGNING_PRIVATE_KEY` 提供。发布标签与二进制版本一致，例如 `v0.1.2`。正式通道只接受正式版本，预览通道也会检查预发布版本。后续版本继续使用与当前程序内置公钥对应的私钥。
 
