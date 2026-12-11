@@ -222,7 +222,9 @@ fn discard_with(
 
 pub(super) fn root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
-    app.path().app_cache_dir().map(|p| p.join("signed-update-v1")).map_err(|e| e.to_string())
+    app.try_state::<crate::data_dir::DataDirResolution>()
+        .map(|state| state.data_dir.join("signed-update-v1"))
+        .ok_or_else(|| "MilierX data directory is unavailable.".into())
 }
 
 #[cfg(test)]

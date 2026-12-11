@@ -440,6 +440,7 @@ const {
   installDownloadedUpdate,
   restartApp,
 } = useAppUpdater({
+  updatesDisabled: !(isTauriRuntime() && isWindows()) && !isUpdatePreviewMockEnabled(),
   getActiveTaskCount: () => trackedUpdateTaskCount.value,
   prepareForUpdate: async () => {
     if (!updatePreparation) throw new Error(t("updates.preparationNotReady"));
@@ -6594,6 +6595,7 @@ watch(
           :checking-updates="checkingUpdates"
           :update-check-failed="updateCheckFailed"
           :update-download-source="settingsStore.editorSettings.updateDownloadSource"
+          :private-github-updates="isDesktop && isWindows() && !isDetachedWindowContext"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
           :download-version="downloadVersion"

@@ -26,7 +26,7 @@ function isDownloadCancellationError(message: string): boolean {
 }
 
 interface UseAppUpdaterOptions {
-  /** MilierX keeps automatic application replacement disabled by default. */
+  /** The caller enables checking for desktop and update previews. */
   updatesDisabled?: boolean;
   getActiveTaskCount?: () => number;
   prepareForUpdate?: () => Promise<() => void>;
@@ -221,7 +221,6 @@ export async function resolveUpdaterProxy(): Promise<string | undefined> {
 export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const { t } = useI18n();
   const settingsStore = useSettingsStore();
-  // MilierX has its own product identity; upstream DBX releases must never replace it.
   const updaterDisabled = options.updatesDisabled ?? true;
   type Phase = "idle" | "checking" | "downloading" | "ready" | "preparing" | "installing" | "restart";
   const phase = ref<Phase>("idle");
@@ -333,7 +332,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     else window.open(url, "_blank", "noopener,noreferrer");
   }
   function openLatestRelease() {
-    openUrl(resolveUpdateReleaseUrl(updateInfo.value, settingsStore.editorSettings.updateDownloadSource, latestReleaseUrl));
+    openUrl(resolveUpdateReleaseUrl(updateInfo.value, isTauriRuntime() ? "official" : settingsStore.editorSettings.updateDownloadSource, latestReleaseUrl));
   }
   function formatUpdateError(message: string): string {
     const lower = message.toLowerCase();

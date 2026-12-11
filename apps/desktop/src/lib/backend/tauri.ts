@@ -3994,9 +3994,13 @@ export async function uninstallNpmMcpServer(): Promise<string> {
   return invoke("uninstall_npm_mcp_server");
 }
 
-export async function checkForUpdates(locale?: string, source?: UpdateDownloadSource, channel: UpdateChannel = "stable"): Promise<UpdateInfo> {
-  return invoke("check_for_updates", { locale, source, channel });
+export async function checkForUpdates(_locale?: string, _source?: UpdateDownloadSource, channel: UpdateChannel = "stable"): Promise<UpdateInfo> {
+  return invoke("check_for_updates", { channel });
 }
+
+export const updateGithubAccessConfigured = () => invoke<boolean>("update_github_access_configured");
+export const saveUpdateGithubToken = (token: string) => invoke<void>("save_update_github_token", { token });
+export const clearUpdateGithubToken = () => invoke<void>("clear_update_github_token");
 
 export async function fetchChangelog(lang?: string): Promise<import("@/lib/app/changelog").ChangelogData> {
   return invoke("fetch_changelog", { lang });
@@ -4014,8 +4018,8 @@ export async function getSystemProxyUrl(): Promise<string | null> {
   return invoke("get_system_proxy_url");
 }
 
-export async function downloadUpdate(source: UpdateDownloadSource, latestVersion: string, attemptId: string, releaseNotes?: string, channel: UpdateChannel = "stable", releaseTag?: string): Promise<DownloadedUpdate> {
-  return invoke("download_update", { source, channel, latestVersion, attemptId, releaseNotes, releaseTag });
+export async function downloadUpdate(_source: UpdateDownloadSource, latestVersion: string, attemptId: string, _releaseNotes?: string, channel: UpdateChannel = "stable", releaseTag?: string): Promise<DownloadedUpdate> {
+  return invoke("download_update", { channel, latestVersion, attemptId, releaseTag });
 }
 
 export async function cancelUpdateDownload(attemptId: string): Promise<void> {

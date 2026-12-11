@@ -2334,6 +2334,7 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_filename(window_state_filename)
@@ -3634,6 +3635,9 @@ pub fn run() {
             commands::mcp::uninstall_npm_mcp_server,
             commands::app_relaunch::relaunch_app,
             commands::update::check_for_updates,
+            commands::update::update_github_access_configured,
+            commands::update::save_update_github_token,
+            commands::update::clear_update_github_token,
             commands::update::fetch_changelog,
             commands::update::fetch_changelog_index,
             commands::update::fetch_changelog_release,

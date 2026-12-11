@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MilierX",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "com.milier.milierx",
   "build": {
     "frontendDist": "../dist",
@@ -97,6 +97,11 @@
     "shortDescription": "MilierX 数据库与远程运维工作台"
   },
   "plugins": {
+    "updater": {
+      "endpoints": ["https://api.github.com/repos/hw10181913/MilierX/releases"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUzNDc1NDlDRERBMkM2MUEKUldRYXhxTGRuRlJINDQ0em5nYWhGUHZHc3pqMXpUb3RkNmM2MFdlM3l4NmRpd3VaQ25hd2RyaHIK",
+      "windows": { "installMode": "passive" }
+    },
     "deep-link": {
       "desktop": {
         "schemes": [

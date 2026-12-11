@@ -1,69 +1,41 @@
 use std::future::Future;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use super::update_cache::DownloadedUpdate;
 use super::{
     update_cache::{self, CacheRecord},
+    update_github::{self, GitHub},
     update_portable,
 };
 pub use dbx_core::update::UpdateChannel;
 pub use dbx_core::update::UpdateInfo;
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 
-// Product releases are isolated from upstream DBX. Enable only after replacing
-// endpoints, signing keys and artifact identities with a MilierX release channel.
-const MILIERX_UPDATE_CHANNEL_CONFIGURED: bool = false;
-fn require_milierx_update_channel() -> Result<(), String> {
-    if MILIERX_UPDATE_CHANNEL_CONFIGURED { Ok(()) }
-    else { Err("MilierX 独立更新通道尚未配置，请使用 MilierX 安装包更新。".into()) }
-}
-
-const OFFICIAL_UPDATE_ENDPOINTS: [&str; 2] = [
-    "https://dl.dbxio.com/releases/stable/latest.json",
-    "https://github.com/t8y2/dbx/releases/latest/download/latest.json",
-];
-const BETA_UPDATE_ENDPOINTS: [&str; 1] = ["https://dl.dbxio.com/releases/beta/latest.json"];
-#[cfg(test)]
-const R2_LATEST_RELEASE_DOWNLOAD_PREFIX: &str = "https://dl.dbxio.com/releases/latest/";
-const R2_STABLE_RELEASE_DOWNLOAD_PREFIX: &str = "https://dl.dbxio.com/releases/stable/latest/";
-const R2_BETA_RELEASE_DOWNLOAD_PREFIX: &str = "https://dl.dbxio.com/releases/beta/latest/";
-const CNB_RELEASE_DOWNLOAD_PREFIX: &str = "https://cnb.cool/dbxio.com/dbx/-/releases/download/";
-const GITHUB_RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/t8y2/dbx/releases/download/";
 const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "update-download-progress";
 const DOWNLOAD_CANCELED_ERROR: &str = "Download canceled by user.";
 const UPDATE_BUSY_ERROR: &str = "UPDATE_BUSY";
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PORTABLE_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_PORTABLE_SIGNATURE_BYTES: usize = 64 * 1024;
-const IS_WINDOWS_7_TARGET: bool = cfg!(target_vendor = "win7");
+const UPDATER_SUPPORTED: bool = cfg!(all(target_os = "windows", not(target_vendor = "win7")));
 
-fn dbx_updater_builder(app: &AppHandle) -> UpdaterBuilder {
+fn milierx_updater_builder(app: &AppHandle) -> UpdaterBuilder {
     let cleanup_app = app.clone();
     app.updater_builder().on_before_exit(move || crate::cleanup_before_updater_forced_exit(&cleanup_app))
 }
 
 fn with_update_channel(builder: UpdaterBuilder, channel: UpdateChannel) -> UpdaterBuilder {
     builder.version_comparator(move |current, update| {
-        // Tauri only hands us two version strings, so this cannot tell which
-        // build a promoted stable release ships. Hiding the already-installed
-        // artifact needs the manifest's `promoted_from`, so that lives in
-        // `build_update_info` (#15341); ranking stays purely by version here.
-        dbx_core::update::is_channel_update_available(channel, &update.version.to_string(), &current.to_string())
+        update.version > current && (channel == UpdateChannel::Beta || update.version.pre.is_empty())
     })
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum UpdateDownloadSource {
-    Official,
-    Cnb,
+fn require_milierx_update_channel() -> Result<(), String> {
+    UPDATER_SUPPORTED.then_some(()).ok_or_else(|| "此平台请从 MilierX 发布页手动升级。".into())
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -140,12 +112,6 @@ struct CachedUpdate {
 enum ReadyUpdate {
     Installer { update: Box<Update>, bytes: Vec<u8> },
     Portable { archive: Vec<u8>, version: Version },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct PortableAssetCandidate {
-    archive_url: String,
-    signature_url: String,
 }
 
 #[derive(Debug)]
@@ -322,7 +288,7 @@ impl PendingUpdateState {
 
     fn discard_canceled_cache(&self, root: &std::path::Path) {
         if let Err(error) = update_cache::discard(root) {
-            eprintln!("[DBX updater] failed to discard a canceled update cache: {error}");
+            eprintln!("[MilierX updater] failed to discard a canceled update cache: {error}");
         }
     }
 
@@ -419,205 +385,56 @@ impl PendingUpdateState {
     }
 }
 
-impl UpdateDownloadSource {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Official => "official",
-            Self::Cnb => "cnb",
-        }
-    }
-
-    fn endpoints(&self, latest_version: Option<&str>, channel: UpdateChannel) -> Result<Vec<String>, String> {
-        let official: Vec<String> = match channel {
-            UpdateChannel::Stable => OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
-            UpdateChannel::Beta => BETA_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
-        };
-        // CNB only mirrors stable releases; beta checks stay on the official R2 beta manifest.
-        if matches!(channel, UpdateChannel::Beta) {
-            return Ok(official);
-        }
-        let cnb =
-            latest_version.map(|version| format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{}/latest.json", tag_version(version)));
-        match self {
-            Self::Official => {
-                let mut endpoints = official;
-                if let Some(cnb) = cnb {
-                    endpoints.push(cnb);
-                }
-                Ok(endpoints)
-            }
-            Self::Cnb => {
-                let cnb = cnb.ok_or_else(|| "Latest version is required for CNB updates.".to_string())?;
-                let mut endpoints = vec![cnb];
-                endpoints.extend(official);
-                Ok(endpoints)
-            }
-        }
-    }
-
-    fn rewrite_download_url(&self, url: &str) -> Result<Option<String>, String> {
-        let Some(target_prefix) = self.mirror_download_prefix() else { return Ok(None) };
-
-        if url.starts_with(target_prefix) {
-            return Ok(None);
-        }
-
-        // Mirror latest.json files still contain GitHub asset URLs, so rewrite only that known release prefix.
-        let rewritten = url
-            .strip_prefix(GITHUB_RELEASE_DOWNLOAD_PREFIX)
-            .map(|path| format!("{target_prefix}{path}"))
-            .ok_or_else(|| format!("Unsupported update download URL for {} source: {url}", self.label()))?;
-        Ok(Some(rewritten))
-    }
-
-    fn mirror_download_prefix(&self) -> Option<&'static str> {
-        match self {
-            Self::Cnb => Some(CNB_RELEASE_DOWNLOAD_PREFIX),
-            Self::Official => None,
-        }
-    }
-
-    fn portable_asset_candidates(
-        &self,
-        latest_version: &str,
-        arch: &str,
-        channel: UpdateChannel,
-        release_tag: Option<&str>,
-    ) -> Result<Vec<PortableAssetCandidate>, String> {
-        let normalized_version = latest_version.trim().trim_start_matches('v');
-        let filename = update_portable::portable_asset_name(normalized_version, arch)?;
-        let tag = release_tag
-            .map(str::trim)
-            .filter(|tag| !tag.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| tag_version(normalized_version));
-        let r2_prefix = match channel {
-            UpdateChannel::Stable => R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
-            UpdateChannel::Beta => R2_BETA_RELEASE_DOWNLOAD_PREFIX,
-        };
-        let archive_urls = match self {
-            Self::Official => {
-                vec![format!("{r2_prefix}{filename}"), format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}")]
-            }
-            Self::Cnb => vec![
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"),
-                format!("{r2_prefix}{filename}"),
-                format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"),
-            ],
-        };
-        Ok(archive_urls
-            .into_iter()
-            .map(|archive_url| PortableAssetCandidate { signature_url: format!("{archive_url}.sig"), archive_url })
-            .collect())
-    }
-
-    fn installer_asset_candidates(
-        &self,
-        download_url: &str,
-        latest_version: Option<&str>,
-        channel: UpdateChannel,
-        release_tag: Option<&str>,
-    ) -> Vec<String> {
-        let download_path = download_url.split_once('?').map(|(url, _)| url).unwrap_or(download_url);
-        let download_path = download_path.split_once('#').map(|(url, _)| url).unwrap_or(download_path);
-        let filename = download_path.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("");
-        let r2_prefix = match channel {
-            UpdateChannel::Stable => R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
-            UpdateChannel::Beta => R2_BETA_RELEASE_DOWNLOAD_PREFIX,
-        };
-
-        let tag = release_tag
-            .map(str::trim)
-            .filter(|tag| !tag.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| latest_version.map(tag_version))
-            .unwrap_or_else(|| {
-                if let Some(pos) = download_url.find("/releases/download/") {
-                    let rest = &download_url[pos + "/releases/download/".len()..];
-                    if let Some(tag_end) = rest.find('/') {
-                        return rest[..tag_end].to_string();
-                    }
-                }
-                "".to_string()
-            });
-
-        let raw_candidates = match self {
-            Self::Official => {
-                let mut urls = Vec::new();
-                if !filename.is_empty() {
-                    urls.push(format!("{r2_prefix}{filename}"));
-                }
-                urls.push(download_url.to_string());
-                if !tag.is_empty() && !filename.is_empty() {
-                    urls.push(format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"));
-                }
-                urls
-            }
-            Self::Cnb => {
-                let mut urls = Vec::new();
-                if let Ok(Some(rewritten)) = self.rewrite_download_url(download_url) {
-                    urls.push(rewritten);
-                } else if !tag.is_empty() && !filename.is_empty() {
-                    urls.push(format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"));
-                }
-                if !filename.is_empty() {
-                    urls.push(format!("{r2_prefix}{filename}"));
-                }
-                urls.push(download_url.to_string());
-                urls
-            }
-        };
-
-        let mut unique = Vec::new();
-        for url in raw_candidates {
-            if !unique.contains(&url) {
-                unique.push(url);
-            }
-        }
-        unique
-    }
-}
-
-fn tag_version(version: &str) -> String {
-    let version = version.trim();
-    if version.starts_with('v') {
-        version.to_string()
-    } else {
-        format!("v{version}")
-    }
-}
-
-fn release_tag_for_version(version: &Version, candidate: Option<String>) -> Result<String, String> {
-    let tag = candidate.unwrap_or_else(|| tag_version(&version.to_string()));
-    let normalized = tag.strip_prefix('v').unwrap_or(&tag);
-    let parsed = Version::parse(normalized).map_err(|_| "Invalid update release tag.".to_string())?;
-    if (parsed.major, parsed.minor, parsed.patch) != (version.major, version.minor, version.patch) {
-        return Err("Update release tag does not match the downloaded version.".into());
-    }
-    Ok(format!("v{normalized}"))
+#[tauri::command]
+pub fn update_github_access_configured() -> Result<bool, String> {
+    Ok(UPDATER_SUPPORTED && update_github::saved_token()?.is_some())
 }
 
 #[tauri::command]
-pub async fn check_for_updates(
-    locale: Option<String>,
-    source: Option<dbx_core::DownloadSource>,
-    channel: Option<UpdateChannel>,
-) -> Result<UpdateInfo, String> {
+pub async fn save_update_github_token(window: tauri::WebviewWindow, token: String) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请在主窗口配置 GitHub 更新授权。".into());
+    }
     require_milierx_update_channel()?;
-
-    let locale = locale.unwrap_or_else(|| "zh-CN".to_string());
-    let channel = channel.unwrap_or_default();
-    let release =
-        dbx_core::update::fetch_latest_release_for_channel(&locale, source.unwrap_or_default(), channel).await?;
-    let current_version = env!("CARGO_PKG_VERSION");
-    let mut info = dbx_core::update::build_update_info(release, current_version);
-    info.portable_mode = crate::data_dir::is_portable_mode();
-    info.manual_update_only = requires_manual_update(IS_WINDOWS_7_TARGET);
-    Ok(info)
+    update_github::save_token(token).await
 }
 
-fn requires_manual_update(is_windows_7_target: bool) -> bool {
-    is_windows_7_target
+#[tauri::command]
+pub fn clear_update_github_token(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请在主窗口配置 GitHub 更新授权。".into());
+    }
+    update_github::clear_token()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(channel: Option<UpdateChannel>) -> Result<UpdateInfo, String> {
+    require_milierx_update_channel()?;
+    let channel = channel.unwrap_or_default();
+    let portable_mode = crate::data_dir::is_portable_mode();
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+    let offer = GitHub::configured()?.latest(channel, portable_mode, std::env::consts::ARCH).await?;
+    let update_available = offer.as_ref().is_some_and(|offer| offer.version > current);
+    let release_url =
+        offer.as_ref().map(|offer| offer.release_url()).unwrap_or_else(|| update_github::RELEASES_URL.into());
+    let (latest_version, release_tag, release_notes) = match offer {
+        Some(offer) => (offer.version.to_string(), offer.tag, offer.notes),
+        None => (current.to_string(), format!("v{current}"), String::new()),
+    };
+    Ok(UpdateInfo {
+        current_version: current.to_string(),
+        latest_version,
+        update_available,
+        portable_mode,
+        manual_update_only: false,
+        release_name: release_tag.clone(),
+        release_url,
+        release_notes,
+        channel,
+        release_tag,
+        is_promoted: false,
+        promoted_from: None,
+    })
 }
 
 #[tauri::command]
@@ -660,7 +477,7 @@ fn package_kind(app: &AppHandle) -> Result<String, String> {
     if crate::data_dir::is_portable_mode() {
         return Ok("portable".into());
     }
-    Ok(dbx_updater_builder(app).build().map_err(|e| e.to_string())?.package_kind().into())
+    Ok(milierx_updater_builder(app).build().map_err(|e| e.to_string())?.package_kind().into())
 }
 
 fn validate_cache_target(record: &CacheRecord, portable_mode: bool, package_kind: &str) -> Result<(), String> {
@@ -676,7 +493,7 @@ fn validate_cache_target(record: &CacheRecord, portable_mode: bool, package_kind
 
 fn restore_cached(app: &AppHandle) -> Result<Option<CachedUpdate>, String> {
     let root = update_cache::root(app)?;
-    if requires_manual_update(IS_WINDOWS_7_TARGET) {
+    if !UPDATER_SUPPORTED {
         update_cache::discard(&root)?;
         return Ok(None);
     }
@@ -694,7 +511,7 @@ fn restore_cached(app: &AppHandle) -> Result<Option<CachedUpdate>, String> {
             )?;
             ReadyUpdate::Portable { archive: bytes, version }
         } else {
-            let update = with_update_channel(dbx_updater_builder(app), record.info.channel)
+            let update = with_update_channel(milierx_updater_builder(app), record.info.channel)
                 .build()
                 .map_err(|e| e.to_string())?
                 .restore_update(record.manifest.clone().ok_or("Missing cached release metadata")?)
@@ -703,7 +520,7 @@ fn restore_cached(app: &AppHandle) -> Result<Option<CachedUpdate>, String> {
             if update.version != record.info.version {
                 return Err("Cached release version mismatch".into());
             }
-            update.verify(&bytes).map_err(|e| e.to_string())?;
+            verify_installer(&update, &version, &bytes)?;
             ReadyUpdate::Installer { update: Box::new(update), bytes }
         };
         Ok(Some(CachedUpdate { record, ready }))
@@ -719,7 +536,9 @@ pub fn get_downloaded_update(
     app: AppHandle,
     state: tauri::State<'_, PendingUpdateState>,
 ) -> Result<Option<DownloadedUpdate>, String> {
-    if !MILIERX_UPDATE_CHANNEL_CONFIGURED { return Ok(None); }
+    if !UPDATER_SUPPORTED {
+        return Ok(None);
+    }
 
     let mut pending = state.pending.lock().map_err(|_| "Update state is unavailable.")?;
     match pending.as_ref() {
@@ -736,7 +555,7 @@ pub fn get_downloaded_update(
         }
         Ok(None) => Ok(None),
         Err(error) => {
-            eprintln!("[DBX updater] discarded invalid cache: {error}");
+            eprintln!("[MilierX updater] discarded invalid cache: {error}");
             Ok(None)
         }
     }
@@ -755,21 +574,19 @@ pub fn discard_downloaded_update(
 pub async fn download_update(
     app: AppHandle,
     state: tauri::State<'_, PendingUpdateState>,
-    source: UpdateDownloadSource,
     channel: UpdateChannel,
     latest_version: String,
     attempt_id: String,
-    release_notes: Option<String>,
     release_tag: Option<String>,
 ) -> Result<DownloadedUpdate, String> {
     require_milierx_update_channel()?;
 
     let portable_mode = crate::data_dir::is_portable_mode();
-    if requires_manual_update(IS_WINDOWS_7_TARGET) {
-        return Err("Windows 7 builds must be updated with the dedicated Windows 7 offline installer.".to_string());
-    }
     let version = update_portable::validate_requested_portable_version(&latest_version, env!("CARGO_PKG_VERSION"))?;
-    let release_tag = release_tag_for_version(&version, release_tag)?;
+    let expected_tag = format!("v{version}");
+    if release_tag.as_deref().is_some_and(|tag| tag != expected_tag) {
+        return Err("Update release tag does not match its version.".into());
+    }
     if attempt_id.is_empty() || attempt_id.len() > 128 {
         return Err("Invalid download attempt identifier.".into());
     }
@@ -778,32 +595,42 @@ pub async fn download_update(
         let cache_root = update_cache::root(&app)?;
         update_cache::discard(&cache_root)?;
         update_cache::ensure_writable(&cache_root)?;
-        let (ready, manifest, signature, notes) = if portable_mode {
-            let (archive, signature) =
-                download_portable_update_inner(&app, &source, channel, &version, &release_tag, &cancellation).await?;
-            (ReadyUpdate::Portable { archive, version: version.clone() }, None, Some(signature), String::new())
+        let github = GitHub::configured()?;
+        let offer = wait_for_download_step(
+            github.latest(channel, portable_mode, std::env::consts::ARCH),
+            &cancellation, Duration::from_secs(30), "Update check timed out.".into(),
+        ).await??.filter(|offer| offer.version == version && offer.tag == expected_tag)
+            .ok_or("Update version changed; check for updates again.")?;
+        let release_url = offer.release_url();
+        let signature = download_asset(&github, offer.signature_id, MAX_PORTABLE_SIGNATURE_BYTES, None, &cancellation).await?;
+        let signature = String::from_utf8(signature).map_err(|_| "Update signature is not valid UTF-8.")?;
+        let bytes = download_asset(&github, offer.package_id, MAX_PORTABLE_ARCHIVE_BYTES, Some(&app), &cancellation).await?;
+        let (ready, manifest, signature) = if portable_mode {
+            update_portable::verify_portable_archive(&bytes, &signature, &version, std::env::consts::ARCH)?;
+            (ReadyUpdate::Portable { archive: bytes, version: version.clone() }, None, Some(signature))
         } else {
-            let (update, bytes) =
-                download_update_inner(&app, &source, channel, Some(&latest_version), Some(&release_tag), &cancellation)
-                    .await?;
-            let manifest = Some(update.raw_json.clone());
-            let notes = update.body.clone().unwrap_or_default();
-            (ReadyUpdate::Installer { update: Box::new(update), bytes }, manifest, None, notes)
+            let manifest = serde_json::json!({
+                "version": version.to_string(), "url": GitHub::asset_url(offer.package_id), "signature": signature.trim(),
+            });
+            let update = with_update_channel(milierx_updater_builder(&app), channel)
+                .build().map_err(|e| e.to_string())?.restore_update(manifest.clone())
+                .map_err(|e| e.to_string())?.ok_or("No newer installer update is available.")?;
+            verify_installer(&update, &version, &bytes)?;
+            (ReadyUpdate::Installer { update: Box::new(update), bytes }, Some(manifest), None)
         };
-        let release_url = format!("https://github.com/t8y2/dbx/releases/tag/{release_tag}");
         let info = DownloadedUpdate {
             cache_id: uuid::Uuid::new_v4().to_string(),
             version: version.to_string(),
             portable_mode,
             release_url,
-            release_notes: release_notes.unwrap_or(notes),
+            release_notes: offer.notes,
             downloaded_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_millis() as u64,
             channel,
-            release_tag: Some(release_tag),
-            is_promoted: matches!(channel, UpdateChannel::Stable),
+            release_tag: Some(offer.tag),
+            is_promoted: false,
         };
         let bytes = match &ready {
             ReadyUpdate::Installer { bytes, .. } => bytes,
@@ -834,7 +661,7 @@ pub async fn download_update(
             pending.finish_download(&commit_cancellation, cached, &commit_root)
         })
         .await
-        .map_err(|error| format!("Failed to finish the DBX update download: {error}"))??;
+        .map_err(|error| format!("Failed to finish the MilierX update download: {error}"))??;
         Ok(info)
     }
     .await;
@@ -844,216 +671,31 @@ pub async fn download_update(
     result
 }
 
-async fn download_update_inner(
-    app: &AppHandle,
-    source: &UpdateDownloadSource,
-    channel: UpdateChannel,
-    latest_version: Option<&str>,
-    release_tag: Option<&str>,
-    cancellation: &Arc<DownloadCancellation>,
-) -> Result<(Update, Vec<u8>), String> {
-    let endpoint_urls = source.endpoints(latest_version, channel)?;
-    println!("[DBX updater] checking from {} endpoints: {}", source.label(), endpoint_urls.join(", "));
-    let mut endpoints = Vec::with_capacity(endpoint_urls.len());
-    for endpoint_url in endpoint_urls {
-        endpoints.push(endpoint_url.parse().map_err(|e| format!("Invalid update endpoint: {e}"))?);
+fn verify_installer(update: &Update, version: &Version, bytes: &[u8]) -> Result<(), String> {
+    update.verify(bytes).map_err(|error| format!("MilierX installer signature verification failed: {error}"))?;
+    let signature = update_portable::decode_tauri_text(update.signature.trim(), "signature")?;
+    let signature = minisign_verify::Signature::decode(&signature).map_err(|error| error.to_string())?;
+    let filename = update_github::installer_name(version, std::env::consts::ARCH)?;
+    if !signature.trusted_comment().split('\t').any(|field| field.strip_prefix("file:") == Some(filename.as_str())) {
+        return Err("Signed installer filename does not match the requested MilierX version.".into());
     }
-    let mut builder = with_update_channel(dbx_updater_builder(app), channel)
-        .endpoints(endpoints)
-        .map_err(|e| format!("Failed to configure updater endpoint: {e}"))?;
-
-    if let Some(proxy_url) = dbx_core::update::system_proxy_url() {
-        let proxy = proxy_url.parse().map_err(|e| format!("Invalid system proxy URL: {e}"))?;
-        builder = builder.proxy(proxy);
-    }
-
-    let updater = builder.build().map_err(|e| format!("Failed to create updater: {e}"))?;
-    let update = wait_for_download_step(
-        updater.check(),
-        cancellation,
-        Duration::from_secs(30),
-        "Update check timed out.".into(),
-    )
-    .await?
-    .map_err(|e| format!("Failed to check updates: {e}"))?;
-    let Some(update) = update else {
-        return Err("No update available.".to_string());
-    };
-
-    if Some(update.version.as_str()) != latest_version.map(|v| v.trim().trim_start_matches('v')) {
-        return Err("Update version changed; check for updates again.".into());
-    }
-    let candidates =
-        source.installer_asset_candidates(update.download_url.as_str(), latest_version, channel, release_tag);
-    println!("[DBX updater] candidates for installer download: {:?}", candidates);
-
-    let mut failures = Vec::new();
-
-    for candidate_url in candidates {
-        if cancellation.is_canceled() {
-            return Err(DOWNLOAD_CANCELED_ERROR.to_string());
-        }
-        println!("[DBX updater] downloading installer update from {candidate_url}");
-        let parsed_url = match reqwest::Url::parse(&candidate_url) {
-            Ok(url) => url,
-            Err(e) => {
-                failures.push(format!("{candidate_url}: Invalid URL ({e})"));
-                continue;
-            }
-        };
-
-        let downloaded = Arc::new(AtomicU64::new(0));
-        let finished_downloaded = Arc::clone(&downloaded);
-        let progress_app_chunk = app.clone();
-        let progress_app_finish = app.clone();
-        let mut progress_gate = UpdateDownloadProgressGate::default();
-
-        let (progress_tx, progress_rx) = tokio::sync::mpsc::channel::<()>(16);
-
-        let chunk_attempt = Arc::clone(cancellation);
-        let finish_attempt = Arc::clone(cancellation);
-        let download_result = {
-            let mut candidate_update = update.clone();
-            candidate_update.download_url = parsed_url.clone();
-
-            let download_fut = async move {
-                candidate_update
-                    .download(
-                        move |chunk_len, total| {
-                            let downloaded = downloaded
-                                .fetch_add(chunk_len as u64, Ordering::Relaxed)
-                                .saturating_add(chunk_len as u64);
-                            if progress_gate.should_emit(downloaded, total) {
-                                chunk_attempt.emit_progress(&progress_app_chunk, downloaded, total);
-                            }
-                            let _ = progress_tx.try_send(());
-                        },
-                        move || {
-                            let downloaded = finished_downloaded.load(Ordering::Relaxed);
-                            finish_attempt.emit_progress(&progress_app_finish, downloaded, Some(downloaded));
-                        },
-                    )
-                    .await
-                    .map_err(|error| format!("Failed to download update: {error}"))
-            };
-
-            wait_for_progressing_download(download_fut, progress_rx, cancellation, DOWNLOAD_STALL_TIMEOUT).await
-        };
-
-        match download_result {
-            Ok(bytes) => {
-                let mut ready_update = update.clone();
-                ready_update.download_url = parsed_url;
-                return Ok((ready_update, bytes));
-            }
-            Err(error) => {
-                if cancellation.is_canceled() || error.contains("canceled") {
-                    return Err(DOWNLOAD_CANCELED_ERROR.to_string());
-                }
-                println!("[DBX updater] installer candidate failed ({candidate_url}): {error}");
-                failures.push(format!("{candidate_url}: {error}"));
-            }
-        }
-    }
-
-    Err(format!("Failed to download update after trying all available mirrors. {}", failures.join("; ")))
+    Ok(())
 }
 
-async fn download_portable_update_inner(
-    app: &AppHandle,
-    source: &UpdateDownloadSource,
-    channel: UpdateChannel,
-    latest_version: &Version,
-    release_tag: &str,
-    cancellation: &Arc<DownloadCancellation>,
-) -> Result<(Vec<u8>, String), String> {
-    let latest_version_text = latest_version.to_string();
-    let candidates =
-        source.portable_asset_candidates(&latest_version_text, std::env::consts::ARCH, channel, Some(release_tag))?;
-    let client = portable_update_http_client()?;
-    let mut failures = Vec::new();
-
-    for candidate in candidates {
-        if cancellation.is_canceled() {
-            return Err(DOWNLOAD_CANCELED_ERROR.to_string());
-        }
-        println!("[DBX updater] downloading portable update from {}", candidate.archive_url);
-        let result = async {
-            let signature = download_bounded_bytes(
-                &client,
-                &candidate.signature_url,
-                MAX_PORTABLE_SIGNATURE_BYTES,
-                None,
-                cancellation,
-            )
-            .await?;
-            let signature = String::from_utf8(signature)
-                .map_err(|error| format!("Portable update signature is not valid UTF-8: {error}"))?;
-            let archive = download_bounded_bytes(
-                &client,
-                &candidate.archive_url,
-                MAX_PORTABLE_ARCHIVE_BYTES,
-                Some(app),
-                cancellation,
-            )
-            .await?;
-            update_portable::verify_portable_archive(&archive, &signature, latest_version, std::env::consts::ARCH)?;
-            Ok::<(Vec<u8>, String), String>((archive, signature))
-        }
-        .await;
-
-        match result {
-            Ok(archive) => return Ok(archive),
-            Err(error) => {
-                if cancellation.is_canceled() || error.contains("canceled") {
-                    return Err(DOWNLOAD_CANCELED_ERROR.to_string());
-                }
-                println!("[DBX updater] portable update candidate failed: {error}");
-                failures.push(format!("{}: {error}", candidate.archive_url));
-            }
-        }
-    }
-
-    Err(format!("Failed to download a verified portable update. {}", failures.join("; ")))
-}
-
-fn portable_update_http_client() -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(15 * 60));
-    if let Some(proxy_url) = dbx_core::update::system_proxy_url() {
-        let proxy = reqwest::Proxy::all(&proxy_url).map_err(|error| format!("Invalid system proxy URL: {error}"))?;
-        builder = builder.proxy(proxy);
-    }
-    builder.build().map_err(|error| format!("Failed to create portable update client: {error}"))
-}
-
-async fn download_bounded_bytes(
-    client: &reqwest::Client,
-    url: &str,
+async fn download_asset(
+    github: &GitHub,
+    asset: u64,
     max_bytes: usize,
     progress_app: Option<&AppHandle>,
     cancellation: &DownloadCancellation,
 ) -> Result<Vec<u8>, String> {
-    if cancellation.is_canceled() {
-        return Err(DOWNLOAD_CANCELED_ERROR.to_string());
-    }
-
-    let request_fut = client.get(url).send();
-    let response_res = wait_for_download_step(
-        request_fut,
+    let mut response = wait_for_download_step(
+        github.asset(asset),
         cancellation,
         DOWNLOAD_STALL_TIMEOUT,
-        format!("Connection stalled while connecting to {url}"),
+        "Timed out connecting to GitHub to download the update.".into(),
     )
-    .await?;
-
-    let mut response = response_res
-        .map_err(|error| format!("Failed to request {url}: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("Failed to download {url}: {error}"))?;
-
+    .await??;
     let total = response.content_length();
     if total.is_some_and(|total| total > max_bytes as u64) {
         return Err(format!("Update asset exceeds the {max_bytes} byte limit."));
@@ -1076,14 +718,14 @@ async fn download_bounded_bytes(
             chunk_fut,
             cancellation,
             DOWNLOAD_STALL_TIMEOUT,
-            format!("Download stalled: no data received for 15 seconds from {url}"),
+            "Download stalled: no data received for 15 seconds.".into(),
         )
         .await?;
 
         let chunk = match chunk_res {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
-            Err(error) => return Err(format!("Failed while downloading {url}: {error}")),
+            Err(_) => return Err("GitHub update download was interrupted.".into()),
         };
 
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
@@ -1097,34 +739,6 @@ async fn download_bounded_bytes(
         }
     }
     Ok(bytes)
-}
-
-async fn wait_for_progressing_download<T>(
-    download: impl Future<Output = Result<T, String>>,
-    mut progress: tokio::sync::mpsc::Receiver<()>,
-    cancellation: &DownloadCancellation,
-    stall_timeout: Duration,
-) -> Result<T, String> {
-    tokio::pin!(download);
-    let stall = tokio::time::sleep(stall_timeout);
-    tokio::pin!(stall);
-    let mut progress_open = true;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancellation.canceled() => return Err(DOWNLOAD_CANCELED_ERROR.to_string()),
-            result = &mut download => return result,
-            update = progress.recv(), if progress_open => {
-                if update.is_some() {
-                    stall.as_mut().reset(tokio::time::Instant::now() + stall_timeout);
-                } else {
-                    progress_open = false;
-                }
-            }
-            _ = &mut stall => return Err("Download stalled: no data received for 15 seconds".to_string()),
-        }
-    }
 }
 
 async fn wait_for_download_step<T>(
@@ -1202,13 +816,9 @@ fn schedule_portable_update_exit(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        requires_manual_update, tag_version, wait_for_download_step, wait_for_progressing_download,
-        DownloadCancellation, PendingUpdateState, UpdateChannel, UpdateDownloadProgressGate, UpdateDownloadSource,
-        CNB_RELEASE_DOWNLOAD_PREFIX, DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX,
-        OFFICIAL_UPDATE_ENDPOINTS, R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX,
-        R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
+        wait_for_download_step, DownloadCancellation, PendingUpdateState, UpdateChannel, UpdateDownloadProgressGate,
+        DOWNLOAD_CANCELED_ERROR,
     };
-    use semver::Version;
     use std::{future::pending, sync::Arc, time::Duration};
 
     fn cached_fixture() -> super::CachedUpdate {
@@ -1239,18 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn beta_release_tag_is_preserved_and_must_match_version() {
-        let version = Version::parse("0.6.60").unwrap();
-        assert_eq!(
-            super::release_tag_for_version(&version, Some("v0.6.60-beta.20261028.1".into())).unwrap(),
-            "v0.6.60-beta.20261028.1"
-        );
-        assert!(super::release_tag_for_version(&version, Some("v0.6.61-beta.20261028.1".into())).is_err());
-        assert_eq!(super::release_tag_for_version(&version, None).unwrap(), "v0.6.60");
-    }
-
-    #[test]
-    fn offline_restore_keeps_a_same_base_beta_download_installable() {
+    fn offline_restore_respects_release_channel() {
         use tauri_plugin_updater::UpdaterExt;
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().plugins.0.insert("updater".into(), serde_json::json!({ "pubkey": "" }));
@@ -1258,7 +857,7 @@ mod tests {
             tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).unwrap();
         let current = &app.package_info().version;
         let manifest = serde_json::json!({
-            "version": format!("{}.{}.{}-beta.20261029.1", current.major, current.minor, current.patch),
+            "version": format!("{}.{}.{}-beta.20261029.1", current.major, current.minor, current.patch + 1),
             "platforms": {
                 "test-target": { "url": "https://example.com/dbx.tar.gz", "signature": "test-signature" }
             }
@@ -1392,182 +991,7 @@ mod tests {
 
     #[test]
     fn all_windows_7_builds_require_manual_updates() {
-        assert!(requires_manual_update(true));
-        assert!(!requires_manual_update(false));
-    }
-
-    #[test]
-    fn normalizes_update_tag_versions() {
-        assert_eq!(tag_version("0.5.39"), "v0.5.39");
-        assert_eq!(tag_version("v0.5.39"), "v0.5.39");
-    }
-
-    #[test]
-    fn builds_official_update_endpoints() {
-        let endpoints = UpdateDownloadSource::Official.endpoints(None, UpdateChannel::Stable).unwrap();
-        assert_eq!(endpoints, OFFICIAL_UPDATE_ENDPOINTS);
-    }
-
-    #[test]
-    fn builds_official_update_endpoints_with_cnb_fallback() {
-        let endpoints = UpdateDownloadSource::Official.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
-        assert_eq!(
-            endpoints,
-            vec![
-                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
-                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
-            ]
-        );
-    }
-
-    #[test]
-    fn builds_cnb_update_endpoints_with_official_fallbacks() {
-        let endpoints = UpdateDownloadSource::Cnb.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
-        assert_eq!(
-            endpoints,
-            vec![
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
-                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
-                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn beta_update_endpoints_ignore_cnb_source() {
-        for source in [UpdateDownloadSource::Official, UpdateDownloadSource::Cnb] {
-            let endpoints = source.endpoints(Some("0.5.39"), UpdateChannel::Beta).unwrap();
-            assert_eq!(endpoints, super::BETA_UPDATE_ENDPOINTS);
-        }
-    }
-
-    #[test]
-    fn rewrites_github_asset_url_to_cnb() {
-        let download_url = UpdateDownloadSource::Cnb
-            .rewrite_download_url("https://github.com/t8y2/dbx/releases/download/v0.5.39/DBX_0.5.39_aarch64.dmg")
-            .unwrap()
-            .unwrap();
-        assert_eq!(download_url, "https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.5.39/DBX_0.5.39_aarch64.dmg");
-    }
-
-    #[test]
-    fn accepts_existing_cnb_asset_url() {
-        let download_url = UpdateDownloadSource::Cnb
-            .rewrite_download_url("https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.5.39/DBX_0.5.39_aarch64.dmg")
-            .unwrap();
-        assert_eq!(download_url, None);
-    }
-
-    #[test]
-    fn builds_signed_official_portable_asset_candidates() {
-        let candidates = UpdateDownloadSource::Official
-            .portable_asset_candidates("0.5.64", "x86_64", UpdateChannel::Stable, None)
-            .unwrap();
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(
-            candidates[0].archive_url,
-            format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_x64-portable.zip")
-        );
-        assert_eq!(
-            candidates[1].archive_url,
-            format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.5.64/DBX_0.5.64_x64-portable.zip")
-        );
-        assert!(candidates.iter().all(|candidate| candidate.signature_url == format!("{}.sig", candidate.archive_url)));
-    }
-
-    #[test]
-    fn builds_cnb_portable_asset_candidate_with_r2_fallback() {
-        let candidates = UpdateDownloadSource::Cnb
-            .portable_asset_candidates("v0.5.64", "aarch64", UpdateChannel::Stable, None)
-            .unwrap();
-        assert_eq!(candidates.len(), 3);
-        assert_eq!(
-            candidates[0].archive_url,
-            format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.64/DBX_0.5.64_arm64-portable.zip")
-        );
-        assert_eq!(
-            candidates[1].archive_url,
-            format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_arm64-portable.zip")
-        );
-        assert_eq!(
-            candidates[2].archive_url,
-            format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.5.64/DBX_0.5.64_arm64-portable.zip")
-        );
-    }
-
-    #[test]
-    fn builds_installer_asset_candidates_for_cnb_source() {
-        let candidates = UpdateDownloadSource::Cnb.installer_asset_candidates(
-            "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg",
-            Some("0.5.64"),
-            UpdateChannel::Stable,
-            None,
-        );
-        assert_eq!(candidates.len(), 3);
-        assert_eq!(candidates[0], "https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
-        assert_eq!(candidates[1], format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_aarch64.dmg"));
-        assert_eq!(candidates[2], "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
-    }
-
-    #[test]
-    fn builds_installer_asset_candidates_for_official_source() {
-        let candidates = UpdateDownloadSource::Official.installer_asset_candidates(
-            "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg",
-            Some("0.5.64"),
-            UpdateChannel::Stable,
-            None,
-        );
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0], format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_aarch64.dmg"));
-        assert_eq!(candidates[1], "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
-        assert!(!candidates.iter().any(|url| url.contains("cnb.cool")));
-    }
-
-    #[test]
-    fn beta_installer_fallbacks_use_the_prerelease_release_tag() {
-        let candidates = UpdateDownloadSource::Cnb.installer_asset_candidates(
-            "https://dl.dbxio.com/releases/beta/v0.6.60-beta.20261028.1/DBX_0.6.60_x64-setup.exe?v=v0.6.60-beta.20261028.1",
-            Some("0.6.60"),
-            UpdateChannel::Beta,
-            Some("v0.6.60-beta.20261028.1"),
-        );
-        assert_eq!(
-            candidates[0],
-            "https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.6.60-beta.20261028.1/DBX_0.6.60_x64-setup.exe"
-        );
-        assert_eq!(candidates[1], format!("{R2_BETA_RELEASE_DOWNLOAD_PREFIX}DBX_0.6.60_x64-setup.exe"));
-        assert_eq!(
-            candidates[2],
-            "https://dl.dbxio.com/releases/beta/v0.6.60-beta.20261028.1/DBX_0.6.60_x64-setup.exe?v=v0.6.60-beta.20261028.1"
-        );
-        assert!(!candidates.iter().any(|url| url.contains("releases/download/v0.6.60/")));
-    }
-
-    #[test]
-    fn beta_portable_candidates_never_use_stable_alias() {
-        let candidates = UpdateDownloadSource::Official
-            .portable_asset_candidates("0.6.60", "x86_64", UpdateChannel::Beta, None)
-            .unwrap();
-        assert_eq!(candidates[0].archive_url, format!("{R2_BETA_RELEASE_DOWNLOAD_PREFIX}DBX_0.6.60_x64-portable.zip"));
-        assert!(!candidates
-            .iter()
-            .any(|candidate| candidate.archive_url.starts_with(R2_LATEST_RELEASE_DOWNLOAD_PREFIX)));
-    }
-
-    #[test]
-    fn beta_portable_fallbacks_use_the_prerelease_release_tag() {
-        let candidates = UpdateDownloadSource::Cnb
-            .portable_asset_candidates("0.6.60", "x86_64", UpdateChannel::Beta, Some("v0.6.60-beta.20261028.1"))
-            .unwrap();
-        assert_eq!(
-            candidates[0].archive_url,
-            format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.6.60-beta.20261028.1/DBX_0.6.60_x64-portable.zip")
-        );
-        assert_eq!(
-            candidates[2].archive_url,
-            format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.6.60-beta.20261028.1/DBX_0.6.60_x64-portable.zip")
-        );
+        assert_eq!(super::UPDATER_SUPPORTED, cfg!(all(target_os = "windows", not(target_vendor = "win7"))));
     }
 
     #[test]
@@ -1669,28 +1093,6 @@ mod tests {
 
         assert!(state.begin_download("test-attempt".into(), "99.0.0".into()).is_err());
         assert!(!second.is_canceled());
-    }
-
-    #[tokio::test]
-    async fn cancel_wakes_installer_download_without_waiting_for_stall_timeout() {
-        let cancellation = Arc::new(DownloadCancellation::default());
-        let task_cancellation = Arc::clone(&cancellation);
-        let (_progress_tx, progress_rx) = tokio::sync::mpsc::channel(1);
-        let task = tokio::spawn(async move {
-            wait_for_progressing_download(
-                pending::<Result<(), String>>(),
-                progress_rx,
-                &task_cancellation,
-                Duration::from_secs(30),
-            )
-            .await
-        });
-
-        tokio::task::yield_now().await;
-        cancellation.cancel();
-
-        let result = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
-        assert_eq!(result.unwrap_err(), DOWNLOAD_CANCELED_ERROR);
     }
 
     #[tokio::test]

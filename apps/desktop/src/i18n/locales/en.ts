@@ -11115,7 +11115,7 @@ export default {
     openMcpSettings: "MCP Settings",
     updateRestartHint: "Component updates run after a successful MilierX upgrade restart. Active connections can postpone driver updates until it is safe.",
     updateDownloadSource: "Update download source",
-    updateDownloadSourceDescription: "Choose where app updates, database agents, drivers, and managed JREs are downloaded from. The official source is recommended; CNB can be faster on mainland China networks.",
+    updateDownloadSourceDescription: "Choose the download source for database agents, drivers, and managed JREs. Windows app updates use MilierX GitHub Releases.",
     updateDownloadSourceOfficial: "Official source (recommended)",
     updateDownloadSourceCnb: "CNB",
     updateChannel: "Update channel",

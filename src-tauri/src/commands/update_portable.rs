@@ -5,10 +5,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 
-const MAX_PORTABLE_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_PORTABLE_EXECUTABLE_BYTES: usize = 384 * 1024 * 1024;
 const MAX_PORTABLE_MANIFEST_BYTES: usize = 16 * 1024;
 const EMBEDDED_TAURI_CONFIG: &str = include_str!("../../tauri.conf.json");
-const PORTABLE_EXECUTABLE_NAME: &str = "DBX.exe";
+const PORTABLE_EXECUTABLE_NAME: &str = "MilierX.exe";
 const PORTABLE_UPDATE_MANIFEST_NAME: &str = "portable-update.json";
 const PORTABLE_UPDATE_MANIFEST_SCHEMA_VERSION: u32 = 1;
 
@@ -44,12 +44,7 @@ pub(super) fn ensure_portable_version_is_newer(
 }
 
 fn is_portable_upgrade(requested: &Version, current: &Version) -> bool {
-    let channel = if requested.pre.is_empty() {
-        dbx_core::update::UpdateChannel::Stable
-    } else {
-        dbx_core::update::UpdateChannel::Beta
-    };
-    dbx_core::update::is_channel_update_available(channel, &requested.to_string(), &current.to_string())
+    requested > current
 }
 
 fn parse_portable_version(value: &str, label: &str) -> Result<Version, String> {
@@ -58,7 +53,7 @@ fn parse_portable_version(value: &str, label: &str) -> Result<Version, String> {
     Version::parse(value).map_err(|error| format!("Invalid {label} portable update version: {error}"))
 }
 
-fn portable_arch_label(arch: &str) -> Result<&'static str, String> {
+pub(super) fn portable_arch_label(arch: &str) -> Result<&'static str, String> {
     match arch {
         "x86_64" => Ok("x64"),
         "aarch64" => Ok("arm64"),
@@ -69,10 +64,7 @@ fn portable_arch_label(arch: &str) -> Result<&'static str, String> {
 pub(super) fn portable_asset_name(version: &str, arch: &str) -> Result<String, String> {
     let version = parse_portable_version(version, "requested")?;
     let arch = portable_arch_label(arch)?;
-    // Release workflows keep asset filenames at the stable base version even
-    // when the signed executable carries a beta prerelease version.
-    let base_version = format!("{}.{}.{}", version.major, version.minor, version.patch);
-    Ok(format!("DBX_{base_version}_{arch}-portable.zip"))
+    Ok(format!("MilierX_{version}_{arch}-portable.zip"))
 }
 
 pub(super) fn verify_portable_archive(
@@ -96,12 +88,12 @@ pub(super) fn verify_portable_archive(
     public_key
         .verify(archive, &signature, true)
         .map_err(|error| format!("Portable update signature verification failed: {error}"))?;
-    // The manifest lives inside the signed ZIP and hashes DBX.exe, binding the
+    // The manifest lives inside the signed ZIP and hashes MilierX.exe, binding the
     // requested version and architecture to the exact executable we install.
     validated_portable_executable(archive, expected_version, expected_arch).map(|_| ())
 }
 
-fn decode_tauri_text(value: &str, label: &str) -> Result<String, String> {
+pub(super) fn decode_tauri_text(value: &str, label: &str) -> Result<String, String> {
     let decoded =
         BASE64_STANDARD.decode(value).map_err(|error| format!("Invalid updater {label} encoding: {error}"))?;
     String::from_utf8(decoded).map_err(|error| format!("Updater {label} is not valid UTF-8: {error}"))
@@ -164,7 +156,7 @@ fn validated_portable_executable(
     file.by_ref()
         .take((MAX_PORTABLE_EXECUTABLE_BYTES + 1) as u64)
         .read_to_end(&mut executable)
-        .map_err(|error| format!("Failed to extract DBX.exe from update ZIP: {error}"))?;
+        .map_err(|error| format!("Failed to extract MilierX.exe from update ZIP: {error}"))?;
     if executable.len() > MAX_PORTABLE_EXECUTABLE_BYTES {
         return Err("Portable update executable is unexpectedly large.".to_string());
     }
@@ -180,10 +172,6 @@ fn validated_portable_executable(
 
 fn portable_versions_match(manifest_version: &Version, expected_version: &Version) -> bool {
     manifest_version == expected_version
-        || (expected_version.pre.is_empty()
-            && manifest_version.major == expected_version.major
-            && manifest_version.minor == expected_version.minor
-            && manifest_version.patch == expected_version.patch)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -192,7 +180,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(any(target_os = "windows", test))]
 fn portable_update_staging_dir(executable_dir: &std::path::Path, update_id: &str) -> std::path::PathBuf {
-    executable_dir.join(format!(".dbx-portable-update-{update_id}"))
+    executable_dir.join(format!(".milierx-portable-update-{update_id}"))
 }
 
 /// Windows PowerShell lives in a versioned directory that Rust's executable
@@ -222,8 +210,8 @@ pub(super) fn launch_portable_update_helper(archive: &[u8], version: &Version) -
     let current_exe =
         std::env::current_exe().map_err(|error| format!("Failed to locate the portable executable: {error}"))?;
     let exe_dir = current_exe.parent().ok_or_else(|| "Portable executable directory is unavailable.".to_string())?;
-    if !exe_dir.join("portable.dbx").is_file() {
-        return Err("Portable update marker is missing beside DBX.exe.".to_string());
+    if !exe_dir.join("portable.milierx").is_file() {
+        return Err("Portable update marker is missing beside MilierX.exe.".to_string());
     }
 
     let timestamp = SystemTime::now()
@@ -231,12 +219,12 @@ pub(super) fn launch_portable_update_helper(archive: &[u8], version: &Version) -
         .map_err(|error| format!("System clock is unavailable: {error}"))?
         .as_nanos();
     let update_id = format!("{}-{timestamp}", std::process::id());
-    let write_probe = exe_dir.join(format!(".dbx-update-{update_id}.probe"));
+    let write_probe = exe_dir.join(format!(".milierx-update-{update_id}.probe"));
     OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&write_probe)
-        .map_err(|error| format!("The portable DBX directory is not writable: {error}"))?;
+        .map_err(|error| format!("The portable MilierX directory is not writable: {error}"))?;
     fs::remove_file(&write_probe)
         .map_err(|error| format!("Failed to finish portable directory write check: {error}"))?;
 
@@ -246,9 +234,9 @@ pub(super) fn launch_portable_update_helper(archive: &[u8], version: &Version) -
     let staging_dir = portable_update_staging_dir(exe_dir, &update_id);
     fs::create_dir(&staging_dir)
         .map_err(|error| format!("Failed to create portable update staging directory: {error}"))?;
-    let staged_exe = staging_dir.join("DBX.exe.new");
+    let staged_exe = staging_dir.join("MilierX.exe.new");
     let script_path = staging_dir.join("apply-update.ps1");
-    let backup_exe = exe_dir.join(format!(".DBX-{update_id}.old.exe"));
+    let backup_exe = exe_dir.join(format!(".MilierX-{update_id}.old.exe"));
 
     let prepare_result = (|| -> Result<(), String> {
         let executable = validated_portable_executable(archive, version, std::env::consts::ARCH)?;
@@ -256,11 +244,11 @@ pub(super) fn launch_portable_update_helper(archive: &[u8], version: &Version) -
             .create_new(true)
             .write(true)
             .open(&staged_exe)
-            .map_err(|error| format!("Failed to stage portable DBX executable: {error}"))?;
+            .map_err(|error| format!("Failed to stage portable MilierX executable: {error}"))?;
         staged_file
             .write_all(&executable)
             .and_then(|_| staged_file.sync_all())
-            .map_err(|error| format!("Failed to write portable DBX executable: {error}"))?;
+            .map_err(|error| format!("Failed to write portable MilierX executable: {error}"))?;
         fs::write(&script_path, PORTABLE_UPDATE_SCRIPT)
             .map_err(|error| format!("Failed to create portable update helper: {error}"))?;
 
@@ -284,7 +272,7 @@ pub(super) fn launch_portable_update_helper(archive: &[u8], version: &Version) -
             .map_err(|error| match resolved_powershell.as_deref() {
                 Some(resolved) => format!("Failed to start portable update helper ({}): {error}", resolved.display()),
                 None => format!(
-                    "Failed to start portable update helper: {error}. Portable updates replace DBX.exe with Windows PowerShell, which was not found at %SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe or on PATH; install it or download the portable ZIP from the release page to update manually."
+                    "Failed to start portable update helper: {error}. Portable updates replace MilierX.exe with Windows PowerShell, which was not found at %SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe or on PATH; install it or download the portable ZIP from the release page to update manually."
                 ),
             })?;
         Ok(())
@@ -325,7 +313,7 @@ for ($attempt = 0; $attempt -lt 120; $attempt++) {
         }
 
         if (-not (Test-Path -LiteralPath $BackupExe)) {
-            throw 'The existing DBX executable could not be backed up.'
+            throw 'The existing MilierX executable could not be backed up.'
         }
 
         Move-Item -LiteralPath $SourceExe -Destination $TargetExe -Force
@@ -393,8 +381,11 @@ mod tests {
 
     #[test]
     fn builds_portable_asset_names_for_windows_architectures() {
-        assert_eq!(portable_asset_name("0.5.64", "x86_64").unwrap(), "DBX_0.5.64_x64-portable.zip");
-        assert_eq!(portable_asset_name("v0.5.64-beta.1", "aarch64").unwrap(), "DBX_0.5.64_arm64-portable.zip");
+        assert_eq!(portable_asset_name("0.5.64", "x86_64").unwrap(), "MilierX_0.5.64_x64-portable.zip");
+        assert_eq!(
+            portable_asset_name("v0.5.64-beta.1", "aarch64").unwrap(),
+            "MilierX_0.5.64-beta.1_arm64-portable.zip"
+        );
         assert!(portable_asset_name("0.5.64", "x86").is_err());
         assert!(portable_asset_name("../../0.5.64", "x86_64").is_err());
     }
@@ -405,8 +396,8 @@ mod tests {
         let staging_dir = portable_update_staging_dir(executable_dir, "123-456");
 
         assert_eq!(staging_dir.parent(), Some(executable_dir));
-        assert_eq!(staging_dir.file_name().and_then(|name| name.to_str()), Some(".dbx-portable-update-123-456"));
-        assert_eq!(staging_dir.join("DBX.exe.new").parent(), Some(staging_dir.as_path()));
+        assert_eq!(staging_dir.file_name().and_then(|name| name.to_str()), Some(".milierx-portable-update-123-456"));
+        assert_eq!(staging_dir.join("MilierX.exe.new").parent(), Some(staging_dir.as_path()));
         assert_eq!(staging_dir.join("apply-update.ps1").parent(), Some(staging_dir.as_path()));
     }
 
@@ -449,8 +440,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_same_base_beta_from_stable_portable_build() {
-        assert!(validate_requested_portable_version("0.5.64-beta.20261029.1", "0.5.64").is_ok());
+    fn rejects_same_base_beta_from_stable_portable_build() {
+        assert!(validate_requested_portable_version("0.5.64-beta.20261029.1", "0.5.64").is_err());
         // #15341: the stable artifact is a different build from this beta, so the
         // download must go through; only the promoted build itself is suppressed,
         // and that happens in `build_update_info`, which has the manifest.
@@ -490,12 +481,9 @@ mod tests {
     }
 
     #[test]
-    fn accepts_beta_binary_manifest_for_promoted_stable_base_version() {
+    fn rejects_beta_binary_manifest_for_stable_base_version() {
         let archive = portable_zip("0.5.64-beta.20261029.1", "x64", b"MZbeta executable", None);
-        assert_eq!(
-            validated_portable_executable(&archive, &Version::parse("0.5.64").unwrap(), "x86_64").unwrap(),
-            b"MZbeta executable"
-        );
+        assert!(validated_portable_executable(&archive, &Version::parse("0.5.64").unwrap(), "x86_64").is_err());
     }
 
     #[test]

@@ -19,6 +19,7 @@ import { displayAppVersion } from "@/lib/app/promotedBuild";
 import { changelogLangFromLocale, createLatestRequestGuard, fetchChangelogIndex, type ChangelogReleaseSummary } from "@/lib/app/changelog";
 import DriverInstallProgressCircle from "@/components/config/DriverInstallProgressCircle.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
+import UpdateGithubAccess from "./UpdateGithubAccess.vue";
 import { driverInstallProgressPercent, formatDriverInstallProgressText, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
 
 type UpdateTab = "app" | "changelog" | ComponentUpdateCategory;
@@ -44,6 +45,7 @@ const props = withDefaults(
     checkingUpdates: boolean;
     updateCheckFailed: boolean;
     updateDownloadSource: UpdateDownloadSource;
+    privateGithubUpdates?: boolean;
     driverUpdates?: AgentDriverInfo[];
     driverBatchCompleted?: number;
     driverBatchTotal?: number;
@@ -308,7 +310,7 @@ function formatOlderReleaseDate(dateStr: string) {
 
 // 回退只提供跳转：旧版本安装包由用户自行下载安装，应用不做静默降级
 function openOlderReleasePage(tag: string) {
-  openExternalUrl(resolveReleaseTagUrl(tag, props.updateDownloadSource));
+  openExternalUrl(props.privateGithubUpdates ? resolveReleaseTagUrl(tag, "official") : resolveReleaseTagUrl(tag, props.updateDownloadSource));
 }
 
 watch(
@@ -430,6 +432,7 @@ watch(
           <ChangelogPanel v-if="selectedTab === 'changelog'" :checking-updates="checkingUpdates || isInstallingUpdate" @check-updates="emit('check-updates')" />
           <template v-else-if="selectedTab === 'app'">
             <div class="space-y-3">
+              <UpdateGithubAccess v-if="privateGithubUpdates && !isDownloadingUpdate && !isInstallingUpdate" @changed="emit('check-updates')" />
               <div v-if="updateInfo?.channel === 'beta'" class="inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
                 {{ t("updates.betaChannelBadge") }}
               </div>
@@ -585,7 +588,7 @@ watch(
         </div>
 
         <DialogFooter v-if="selectedTab === 'app'" data-update-footer class="mx-0 mb-0 flex-row flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 shrink-0 rounded-none border-t px-[22px] pb-2.5 pt-2.5 justify-end sm:gap-1">
-          <div v-if="!updateReady && !isInstallingUpdate && !updateDownloaded && (updateInfo?.update_available || updateCheckFailed)" class="flex flex-none items-center gap-1.5 whitespace-nowrap self-start sm:mr-auto sm:self-center">
+          <div v-if="!privateGithubUpdates && !updateReady && !isInstallingUpdate && !updateDownloaded && (updateInfo?.update_available || updateCheckFailed)" class="flex flex-none items-center gap-1.5 whitespace-nowrap self-start sm:mr-auto sm:self-center">
             <span class="text-xs text-muted-foreground">{{ t("updates.source") }}</span>
             <Select :model-value="updateDownloadSource" :disabled="checkingUpdates || isIgnoringUpdate" @update:model-value="(value) => value && emit('change-download-source', value as UpdateDownloadSource)">
               <SelectTrigger class="h-8 w-[124px] shrink-0 text-xs">
@@ -638,6 +641,7 @@ watch(
           </template>
           <template v-else>
             <div class="flex min-w-0 flex-wrap items-center gap-2 sm:justify-end">
+              <Button v-if="privateGithubUpdates" variant="outline" :disabled="checkingUpdates" @click="emit('check-updates')">{{ t('updates.check') }}</Button>
               <Button v-if="updateCheckMessage" class="shrink-0" @click="emit('open-latest-release')">{{ t("updates.openRelease") }}</Button>
             </div>
           </template>

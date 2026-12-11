@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "..");
-const env = { ...process.env, NODE_OPTIONS: "--max-old-space-size=6144", VITE_DBX_DISABLE_UPDATER: "1", CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "2" };
+const env = { ...process.env, NODE_OPTIONS: "--max-old-space-size=6144", CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "2" };
 if (process.platform === "win32") {
   const rust = path.join(process.env.USERPROFILE || "", ".rustup", "toolchains", "stable-x86_64-pc-windows-msvc", "bin");
   if (existsSync(rust)) env.PATH = `${rust};${env.PATH}`;

@@ -11072,7 +11072,7 @@ export default withEnglishFallback({
     openMcpSettings: "MCP 设置",
     updateRestartHint: "组件更新会在 MilierX 成功升级并重启后执行。活动连接占用驱动时，会暂缓驱动更新直到安全时机。",
     updateDownloadSource: "更新下载源",
-    updateDownloadSourceDescription: "选择应用更新、数据库 Agent、驱动和托管 JRE 的下载来源。官方源为推荐选项，CNB 适合国内网络环境。",
+    updateDownloadSourceDescription: "选择数据库 Agent、驱动和托管 JRE 的下载来源。Windows 程序更新使用 MilierX 的 GitHub Releases。",
     updateDownloadSourceOfficial: "官方源（推荐）",
     updateDownloadSourceCnb: "CNB",
     updateChannel: "更新渠道",
