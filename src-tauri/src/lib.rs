@@ -2784,12 +2784,16 @@ pub fn run() {
         })
         .invoke_handler(migration_gate::guard_handler(route_external_commands(tauri::generate_handler![
             commands::remote_workspace::milierx_terminal_open,
+            commands::remote_credentials::milierx_host_credentials_status,
+            commands::remote_credentials::milierx_host_credentials_save,
+            commands::remote_credentials::milierx_host_credentials_forget,
             commands::remote_workspace::milierx_terminal_write,
             commands::remote_workspace::milierx_terminal_resize,
             commands::remote_workspace::milierx_terminal_close,
             commands::remote_workspace::milierx_terminal_snapshot,
             commands::remote_workspace::milierx_terminal_mcp_grant,
             commands::remote_workspace::milierx_terminal_mcp_status,
+            commands::remote_workspace::milierx_monitor_sample,
             commands::remote_workspace::milierx_sftp_list,
             commands::remote_workspace::milierx_sftp_mutate,
             commands::remote_workspace::milierx_sftp_transfer,

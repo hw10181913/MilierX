@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export const sshAuthMethods = ["password", "key", "key+password", "agent", "keyboard-interactive", "none"] as const;
+export type HostAuthMethod = typeof sshAuthMethods[number];
+export function hostAuthMethod(value: unknown): HostAuthMethod {
+  return sshAuthMethods.find((method) => method === value) ?? "password";
+}
+export const usesPassword = (method: HostAuthMethod) => method === "password" || method === "key+password";
+export const usesKey = (method: HostAuthMethod) => method === "key" || method === "key+password";
+
 export interface HostProfile {
   id: string;
   name: string;
@@ -7,7 +15,7 @@ export interface HostProfile {
   host: string;
   port: number;
   username: string;
-  authMethod: "password" | "key" | "agent";
+  authMethod: HostAuthMethod;
   keyPath: string;
 }
 export interface HostGroup {
@@ -82,7 +90,7 @@ export function sanitizeProfile(value: unknown): HostProfile {
   const port = p.port == null || p.port === "" ? 22 : typeof p.port === "number" || typeof p.port === "string" ? Number(p.port) : NaN;
   if (!id || !host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("无效的主机地址或端口。");
   // Persist an explicit allowlist: never serialize the connection form or secrets.
-  return { id, name: profileText(p.name, host), group: profileText(p.group, "默认分组"), host, port, username: profileText(p.username, "root"), authMethod: p.authMethod === "key" || p.authMethod === "agent" ? p.authMethod : "password", keyPath: profileText(p.keyPath) };
+  return { id, name: profileText(p.name, host), group: profileText(p.group, "默认分组"), host, port, username: profileText(p.username, "root"), authMethod: hostAuthMethod(p.authMethod), keyPath: profileText(p.keyPath) };
 }
 export function saveHostProfiles(profiles: HostProfile[]) {
   const clean = profiles.map(sanitizeProfile);
@@ -178,3 +186,15 @@ export function base64ToBytes(value: string): Uint8Array {
   return Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 }
 export const remoteInvoke = <T>(command: string, args: Record<string, unknown> = {}) => invoke<T>(`milierx_${command}`, args);
+
+export type CredentialStatus = { password: boolean; passphrase: boolean };
+export function credentialScope(profile: HostProfile) {
+  return {
+    profileId: profile.id,
+    host: profile.host.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+    port: Number(profile.port),
+    username: profile.username.trim(),
+    authMethod: profile.authMethod,
+    keyPath: usesKey(profile.authMethod) ? profile.keyPath.trim() : "",
+  };
+}

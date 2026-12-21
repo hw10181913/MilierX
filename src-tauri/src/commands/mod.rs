@@ -9,6 +9,7 @@ pub mod cloud_sync;
 pub mod config_cmd;
 pub mod connection;
 pub mod remote_workspace;
+pub mod remote_credentials;
 #[allow(dead_code, unused_imports)]
 mod connection_secrets;
 pub mod csv_export;

@@ -2,7 +2,7 @@
 
 MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台，以 dbx 源码为基础整合远程运维流程。
 
-- 版本 0.1.5（Windows x64）
+- 版本 0.1.6（Windows x64）
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
@@ -31,19 +31,28 @@ pnpm build:milierx
 
 应用名 MilierX，标识 `com.milier.milierx`。桌面数据位于独立应用目录；可通过 `MILIERX_DATA_DIR` 指定自定义目录。便携模式标记为 `portable.milierx`。
 
-主机档案保存地址、用户名、分组、认证方式与密钥路径。密码和私钥口令仅用于本次连接，不写入主机档案。首次 SSH 连接使用主机指纹确认。
+主机档案保存地址、用户名、分组、认证方式与密钥路径。Windows 桌面版可选择将 SSH 密码和私钥口令保存在系统凭据管理器中，并在主机配置里移除或替换。首次 SSH 连接使用主机指纹确认。
 
 ## 在线升级
 
 从 0.1.2 开始，Windows 安装版和便携版可以在更新中心检查并下载 MilierX 的签名升级包，然后选择「重启并更新」。0.1.1 及更早版本需要先从 GitHub Releases 下载并手动升级一次。
 
-从 0.1.5 开始，更新中心可直接检查和下载公开的 GitHub Release。旧版本可从 GitHub Releases 手动升级至 0.1.5。
+从 0.1.5 开始，更新中心可直接检查和下载公开的 GitHub Release。旧版本可从 GitHub Releases 手动安装最新版。
 
 更新日志和历史版本读取 MilierX 的已发布记录，包含预览版。桌面版无法连接 GitHub 时显示随安装包提供的历史记录。浏览器版通过 GitHub 发布页查看版本列表。
 
 打包前可使用已授权的 GitHub CLI 运行 `python scripts/milierx-release-history.py`，刷新随包提供的历史记录。
 
-维护者在生成 Windows NSIS 安装包后运行 `python scripts/milierx-package-update.py`，发布安装包、便携 ZIP 和各自的 `.sig`。签名私钥由 `TAURI_SIGNING_PRIVATE_KEY_PATH` 或 `TAURI_SIGNING_PRIVATE_KEY` 提供。发布标签与二进制版本一致，例如 `v0.1.2`。正式通道只接受正式版本，预览通道也会检查预发布版本。后续版本继续使用与当前程序内置公钥对应的私钥。
+## 发布新版本
+
+在用于发版的 Windows x64 检出目录更新 `package.json`、`src-tauri/Cargo.toml`、`Cargo.lock` 和 `src-tauri/tauri.conf.json` 中的 MilierX 版本，提交到本地 `main`。安装项目依赖及 Python 的 `cryptography`，使用具有本仓库写权限的 GitHub CLI 登录，并设置现有升级签名密钥及密码。密钥通过 `TAURI_SIGNING_PRIVATE_KEY_PATH` 或 `TAURI_SIGNING_PRIVATE_KEY` 提供，密码通过 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供。
+
+```powershell
+corepack pnpm install --frozen-lockfile
+python scripts/milierx-release.py --notes C:\path\release-notes.md
+```
+
+发版命令构建、签名并核验安装包和便携包，将当前提交推送到 GitHub，再上传 GitHub Release 草稿。核对五个附件的大小和 SHA-256 后，发布为正式版，应用更新中心即可检查。若上传中断，在同一源码提交运行原命令并追加 `--assets-dir deliverables/MilierX-<版本>`，复用本次已验证的产物。
 
 ## 数据库驱动
 
@@ -52,6 +61,10 @@ pnpm build:milierx
 ## 主机与终端
 
 在顶部切换“数据库工作台”和“主机与终端”。添加 SSH 主机后打开终端，同一会话右侧可浏览与传输文件。本地终端提供 PowerShell、CMD、WSL 入口。数据库已有 SSH 传输层可作为关联主机配置来源。
+
+SSH 支持密码、私钥、私钥＋密码、SSH Agent、键盘交互和无凭据认证。服务器通过键盘交互要求验证码时，MilierX 会弹出验证窗口，验证码仅用于当前验证。
+
+连接 Linux 主机后，点终端右上方的「系统监控」，可查看系统与运行时间、CPU 核心负载、内存、网络流量和磁盘读写及容量。指标通过当前 SSH 连接采集，无需安装代理。面板约每两秒刷新，切换会话时暂停，点「停止监控」即可关闭。
 
 主机分组支持新建、重命名、删除与折叠，空分组也会保存；删除分组会把主机移到“默认分组”。主机表单可以选择或新建分组。搜索会展开命中的分组，清空搜索后恢复折叠状态。已结束的本地或 SSH 会话可在原标签重连。
 

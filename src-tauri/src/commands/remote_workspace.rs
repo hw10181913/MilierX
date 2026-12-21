@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 #[path = "remote_output.rs"]
 mod remote_output;
 use remote_output::OutputBuffer;
+#[path = "remote_monitor.rs"]
+mod remote_monitor;
 
 #[derive(Default)]
 pub struct RemoteWorkspace {
@@ -43,6 +45,8 @@ struct Session {
     cancel: CancellationToken,
     control: Mutex<Option<ControlSender>>,
     sftp: Mutex<Option<Arc<SftpSession>>>,
+    ssh: Mutex<Option<Arc<SshHandle>>>,
+    monitor_sample: tokio::sync::Mutex<()>,
     sequence: AtomicU64,
     event_lock: Mutex<()>,
     exited: AtomicBool,
@@ -338,6 +342,8 @@ pub struct OpenConfig {
     password: String,
     #[serde(default)]
     passphrase: String,
+    #[serde(default)]
+    saved_profile_id: Option<String>,
     cols: u16,
     rows: u16,
 }
@@ -386,6 +392,8 @@ pub async fn milierx_terminal_open(
         cancel: CancellationToken::new(),
         control: Mutex::new(None),
         sftp: Mutex::new(None),
+        ssh: Mutex::new(None),
+        monitor_sample: tokio::sync::Mutex::new(()),
         sequence: AtomicU64::new(0),
         event_lock: Mutex::new(()),
         exited: AtomicBool::new(false),
@@ -612,16 +620,33 @@ async fn request_success(
     .map_err(|_| "SSH 通道请求超时".to_string())?
 }
 
-async fn open_ssh(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> Result<OpenResult, String> {
+async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig) -> Result<OpenResult, String> {
     if config.host.trim().is_empty() || config.username.trim().is_empty() || config.port == 0 {
         return Err("请填写主机、端口和用户名".into());
     }
-    let known_hosts = app.state::<crate::data_dir::DataDirResolution>().data_dir.join("known_hosts");
+    let data = app.state::<crate::data_dir::DataDirResolution>();
+    let known_hosts = data.data_dir.join("known_hosts");
     let auth_method = match config.auth_method.as_str() {
-        "key" => "key",
-        "agent" => "agent",
-        _ => "password",
+        "" => "password",
+        "password" | "key" | "key+password" | "agent" | "keyboard-interactive" | "none" => config.auth_method.as_str(),
+        _ => return Err("不支持的 SSH 认证方式。".into()),
     };
+    if let Some(profile_id) = config.saved_profile_id.take() {
+        let saved = super::remote_credentials::load(data.single_instance_secret(), super::remote_credentials::CredentialScope {
+            profile_id,
+            host: config.host.clone(),
+            port: config.port,
+            username: config.username.clone(),
+            auth_method: auth_method.into(),
+            key_path: config.key_path.clone(),
+        }).await?;
+        if config.password.is_empty() {
+            config.password = saved.password;
+        }
+        if config.passphrase.is_empty() {
+            config.passphrase = saved.passphrase;
+        }
+    }
     let pending_ssh = PendingSsh(Some(
         connect_and_authenticate(
             &config.host,
@@ -686,7 +711,8 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> 
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     session.install_control(ControlSender::Ssh(tx))?;
-    let handle = pending_ssh.finish();
+    let handle = Arc::new(pending_ssh.finish());
+    *session.ssh.lock().map_err(err)? = Some(handle.clone());
     let session_id = config.session_id.clone();
     drop(config);
     tauri::async_runtime::spawn(async move {
@@ -746,6 +772,24 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> 
         remove_session(&app, &session_id, &session);
     });
     Ok(OpenResult { sftp_available, sftp_error })
+}
+
+#[tauri::command]
+pub async fn milierx_monitor_sample(
+    window: WebviewWindow,
+    state: State<'_, RemoteWorkspace>,
+    session_id: String,
+) -> Result<remote_monitor::Snapshot, String> {
+    let session = state.session(&session_id, window.label())?;
+    let handle = session.ssh.lock().map_err(err)?.clone().ok_or("系统监控需要已连接的 SSH 会话")?;
+    let _sample = session.monitor_sample.try_lock().map_err(|_| "正在读取系统指标，请稍后重试")?;
+    tokio::select! {
+        biased;
+        _ = session.cancel.cancelled() => Err("SSH 会话已关闭".into()),
+        result = tokio::time::timeout(remote_monitor::SAMPLE_TIMEOUT, remote_monitor::collect(&handle)) => {
+            result.map_err(|_| "读取 Linux 系统指标超时".to_string())?
+        }
+    }
 }
 
 #[tauri::command]
@@ -1255,6 +1299,8 @@ mod tests {
             cancel: CancellationToken::new(),
             control: Mutex::new(None),
             sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            monitor_sample: tokio::sync::Mutex::new(()),
             sequence: AtomicU64::new(0),
             event_lock: Mutex::new(()),
             exited: AtomicBool::new(false),
@@ -1296,6 +1342,8 @@ mod tests {
             cancel: CancellationToken::new(),
             control: Mutex::new(None),
             sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            monitor_sample: tokio::sync::Mutex::new(()),
             sequence: AtomicU64::new(0),
             event_lock: Mutex::new(()),
             exited: AtomicBool::new(false),
@@ -1321,6 +1369,8 @@ mod tests {
             cancel: CancellationToken::new(),
             control: Mutex::new(None),
             sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            monitor_sample: tokio::sync::Mutex::new(()),
             sequence: AtomicU64::new(0),
             event_lock: Mutex::new(()),
             exited: AtomicBool::new(false),

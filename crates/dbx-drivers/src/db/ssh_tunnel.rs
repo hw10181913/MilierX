@@ -539,6 +539,16 @@ pub async fn connect_and_authenticate(
         return Err("SSH authentication failed: server rejected the connection without credentials".to_string());
     }
 
+    if auth_method == "keyboard-interactive" {
+        if !auth_result_offers_keyboard_interactive(&none_res) {
+            return Err("SSH authentication failed: server does not offer keyboard-interactive authentication".into());
+        }
+        authenticate_keyboard_interactive(
+            session, ssh_user, host_key_host, host_key_port, connect_timeout, connect_timeout_secs,
+        ).await?;
+        return Ok(attempt.finish());
+    }
+
     // "key+password": try private key first, fall back to password on failure.
     // Both credential fields are expected to be filled in by the UI.
     if auth_method == "key+password" {

@@ -6,7 +6,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { base64ToBytes, bytesToBase64, remoteInvoke, type HostProfile, type TerminalEvent } from "@/lib/remote/workspace";
 import "@xterm/xterm/css/xterm.css";
 
-const props = defineProps<{ sessionId: string; active: boolean; kind: "local" | "ssh"; shell?: string; profile?: HostProfile; password?: string; passphrase?: string }>();
+const props = defineProps<{ sessionId: string; active: boolean; kind: "local" | "ssh"; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean }>();
 const emit = defineEmits<{ ready: [sftpAvailable: boolean]; ended: []; error: [message: string] }>();
 const container = ref<HTMLDivElement>();
 let terminal: Terminal | undefined;
@@ -66,6 +66,7 @@ onMounted(async () => {
       kind: props.kind, shell: props.shell || "powershell", host: props.profile?.host, port: props.profile?.port,
       username: props.profile?.username, authMethod: props.profile?.authMethod, keyPath: props.profile?.keyPath,
       sessionId: props.sessionId, password: props.password || "", passphrase: props.passphrase || "", cols: terminal.cols, rows: terminal.rows,
+      savedProfileId: props.useSavedCredentials ? props.profile?.id : undefined,
     } });
     if (disposed || sessionEnded) { await closeSession(); return; }
     ready = true; emit("ready", result.sftpAvailable);

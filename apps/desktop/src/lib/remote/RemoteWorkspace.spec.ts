@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn(), contexts: vi.fn(), ai: vi.fn(
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/platform", () => ({ isWindows: () => true }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [] }) }));
 vi.mock("@/components/remote/SftpPane.vue", () => ({ default: { render: () => h("div", { "data-sftp-pane": true }) } }));
 vi.mock("@/components/icons/AppLogo.vue", () => ({ default: { render: () => h("span") } }));
@@ -14,11 +15,13 @@ vi.mock("@/components/remote/TerminalPane.vue", async () => {
   const { defineComponent, h, onMounted } = await import("vue");
   return {
     default: defineComponent({
-      props: ["sessionId"],
+      props: ["sessionId", "useSavedCredentials"],
       emits: ["ready", "ended", "error"],
       setup(props, { emit }) {
         onMounted(() => emit("ready", false));
-        return () => h("div", { "data-session-id": props.sessionId }, [h("button", { onClick: () => emit("ended") }, "end session")]);
+        return () => h("div", { "data-session-id": props.sessionId, "data-use-saved": props.useSavedCredentials === true }, [
+          h("button", { onClick: () => emit("ended") }, "end session"),
+        ]);
       },
     }),
   };
@@ -192,6 +195,51 @@ describe("host workspace interactions", () => {
     expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("fresh-password");
   });
 
+  it("samples only an enabled active SSH session and discards pending results on stop", async () => {
+    vi.useFakeTimers();
+    try {
+      saveHostProfiles([host]);
+      let resolveFirstSample: (sample: unknown) => void = () => {};
+      const samples = () => mocks.invoke.mock.calls.filter(([command]) => command === "milierx_monitor_sample");
+      mocks.invoke.mockImplementation((command) => command === "milierx_monitor_sample"
+        ? new Promise((resolve) => { resolveFirstSample = resolve; })
+        : Promise.resolve());
+      const api = mount();
+      api.newTerminal("cmd");
+      await flush();
+      expect(root.textContent).not.toContain("系统监控");
+      button("连接主机 开发主机").click();
+      await flush();
+      submit(dialog("SSH 主机配置"));
+      await flush();
+      expect(samples()).toHaveLength(0);
+      button("系统监控").click();
+      await flush();
+      expect(samples()).toHaveLength(1);
+      button("停止监控").click();
+      await flush();
+      resolveFirstSample({ system: "Stale Linux", timezone: "UTC", uptimeSeconds: 60,
+        cpu: {}, memory: { total: 1024, used: 512, reclaimable: 0, free: 512 }, network: {}, disks: {}, filesystems: [] });
+      await flush();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(samples()).toHaveLength(1);
+      expect(root.textContent).not.toContain("Stale Linux");
+      button("系统监控").click();
+      await flush();
+      expect(samples()).toHaveLength(2);
+      api.newTerminal("cmd");
+      await flush();
+      resolveFirstSample({ system: "Inactive Linux", timezone: "UTC", uptimeSeconds: 60,
+        cpu: {}, memory: { total: 1024, used: 512, reclaimable: 0, free: 512 }, network: {}, disks: {}, filesystems: [] });
+      await flush();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(samples()).toHaveLength(2);
+      expect(root.textContent).not.toContain("Inactive Linux");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("emits safe active context and routes AI/MCP buttons", async () => {
     saveHostWorkspace({ profiles: [{ ...host, keyPath: "private-key-path" }], groups: [] });
     mount();
@@ -207,6 +255,52 @@ describe("host workspace interactions", () => {
     button("终端 MCP").click();
     expect(mocks.ai).toHaveBeenCalledOnce();
     expect(mocks.mcp).toHaveBeenCalledOnce();
+  });
+
+  it("uses credentials by reference for the matching host and clears them when the endpoint changes", async () => {
+    saveHostProfiles([host]);
+    mocks.invoke.mockImplementation((command) => Promise.resolve(
+      command === "milierx_host_credentials_status" ? { password: true, passphrase: false } : undefined,
+    ));
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    expect(dialog("SSH 主机配置").querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    submit(dialog("SSH 主机配置"));
+    await flush();
+    expect(root.querySelector("[data-session-id]")?.getAttribute("data-use-saved")).toBe("true");
+
+    button("编辑主机").click();
+    await flush();
+    input(dialog("SSH 主机配置").querySelector('input[placeholder="IP 或域名"]')!, "other.example.test");
+    await flush();
+    expect(dialog("SSH 主机配置").textContent).not.toContain("使用已保存的凭据");
+    submit(dialog("SSH 主机配置"));
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledWith("milierx_host_credentials_forget", {
+      scope: expect.objectContaining({ profileId: host.id, host: host.host, username: host.username }),
+    });
+    const sessions = root.querySelectorAll("[data-session-id]");
+    expect(sessions[sessions.length - 1]?.getAttribute("data-use-saved")).toBe("false");
+  });
+
+  it("saves an opted-in password to the native store after connection and omits it from host metadata", async () => {
+    saveHostProfiles([host]);
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    const form = dialog("SSH 主机配置");
+    input(form.querySelector('input[type="password"]')!, "test-password");
+    form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "milierx_host_credentials_save")).toHaveLength(0);
+    submit(form);
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledWith("milierx_host_credentials_save", {
+      scope: expect.objectContaining({ profileId: host.id, host: host.host }),
+      credentials: { password: "test-password", passphrase: "" },
+    });
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("test-password");
+    expect(JSON.stringify(mocks.contexts.mock.calls)).not.toContain("test-password");
   });
 
   it("offers toolbar methods for host creation, terminal creation and search focus", async () => {
