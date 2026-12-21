@@ -130,7 +130,8 @@ def main():
         return api("git/ref/heads/main")["object"]["sha"]
 
     def verify_release_target(release):
-        require(release["name"] == title and (release["body"] or "").strip() == notes
+        body = (release["body"] or "").replace("\r\n", "\n").strip()
+        require(release["name"] == title and body == notes
                 and not release["prerelease"], "An existing release has different notes or metadata.")
         refs = api(f"git/matching-refs/tags/{tag}")
         tagged = next((ref["object"] for ref in refs if ref["ref"] == f"refs/tags/{tag}"), None)
