@@ -3,10 +3,10 @@ import { onMounted, onBeforeUnmount, ref, watch, nextTick } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { base64ToBytes, bytesToBase64, remoteInvoke, type HostProfile, type TerminalEvent } from "@/lib/remote/workspace";
+import { base64ToBytes, bytesToBase64, remoteInvoke, type HostProfile, type TerminalEvent, type TerminalKind } from "@/lib/remote/workspace";
 import "@xterm/xterm/css/xterm.css";
 
-const props = defineProps<{ sessionId: string; active: boolean; kind: "local" | "ssh"; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean }>();
+const props = defineProps<{ sessionId: string; active: boolean; kind: TerminalKind; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean }>();
 const emit = defineEmits<{ ready: [sftpAvailable: boolean]; ended: []; error: [message: string] }>();
 const container = ref<HTMLDivElement>();
 let terminal: Terminal | undefined;

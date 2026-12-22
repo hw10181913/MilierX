@@ -8,6 +8,15 @@ export function hostAuthMethod(value: unknown): HostAuthMethod {
 export const usesPassword = (method: HostAuthMethod) => method === "password" || method === "key+password";
 export const usesKey = (method: HostAuthMethod) => method === "key" || method === "key+password";
 
+export const hostProtocols = {
+  ssh: { label: "SSH", port: 22 },
+  rdp: { label: "RDP", port: 3389 },
+  telnet: { label: "Telnet", port: 23 },
+  vnc: { label: "VNC", port: 5900 },
+} as const;
+export type HostProtocol = keyof typeof hostProtocols;
+export type TerminalKind = "local" | "ssh" | "telnet";
+
 export interface HostProfile {
   id: string;
   name: string;
@@ -17,6 +26,7 @@ export interface HostProfile {
   username: string;
   authMethod: HostAuthMethod;
   keyPath: string;
+  protocol?: HostProtocol;
 }
 export interface HostGroup {
   name: string;
@@ -87,9 +97,15 @@ export function sanitizeProfile(value: unknown): HostProfile {
   const p = value as Record<string, unknown>;
   const id = profileText(p.id);
   const host = profileText(p.host);
-  const port = p.port == null || p.port === "" ? 22 : typeof p.port === "number" || typeof p.port === "string" ? Number(p.port) : NaN;
+  const protocol = p.protocol ?? "ssh";
+  if (typeof protocol !== "string" || !Object.prototype.hasOwnProperty.call(hostProtocols, protocol)) throw new Error("不支持的连接协议。");
+  const selected = protocol as HostProtocol;
+  const port = p.port == null || p.port === "" ? hostProtocols[selected].port : typeof p.port === "number" || typeof p.port === "string" ? Number(p.port) : NaN;
   if (!id || !host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("无效的主机地址或端口。");
   // Persist an explicit allowlist: never serialize the connection form or secrets.
+  if (selected !== "ssh") {
+    return { id, name: profileText(p.name, host), group: profileText(p.group, DEFAULT_HOST_GROUP), host, port, protocol: selected, username: "", authMethod: "none", keyPath: "" };
+  }
   return { id, name: profileText(p.name, host), group: profileText(p.group, "默认分组"), host, port, username: profileText(p.username, "root"), authMethod: hostAuthMethod(p.authMethod), keyPath: profileText(p.keyPath) };
 }
 export function saveHostProfiles(profiles: HostProfile[]) {

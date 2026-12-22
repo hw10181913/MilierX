@@ -2,7 +2,7 @@
 
 MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台，以 dbx 源码为基础整合远程运维流程。
 
-- 版本 0.1.7（Windows x64）
+- 版本 0.1.8（Windows x64）
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
@@ -64,6 +64,15 @@ python scripts/milierx-release.py --notes C:\path\release-notes.md
 
 在顶部切换“数据库工作台”和“主机与终端”。添加 SSH 主机后打开终端，同一会话右侧可浏览与传输文件。本地终端提供 PowerShell、CMD、WSL 入口。数据库已有 SSH 传输层可作为关联主机配置来源。
 
+在「主机与终端 → 添加主机 → 连接协议」选择连接类型。主机地址和端口分别填写，配置可加入分组。
+
+| 协议 | 默认端口 | 连接方式 |
+| --- | --- | --- |
+| SSH | 22 | 内置终端、SFTP 和 Linux 系统监控 |
+| RDP | 3389 | 打开 Windows 自带的远程桌面客户端，在客户端窗口登录 |
+| Telnet | 23 | 在内置 UTF-8 终端连接，按服务器提示登录，仅用于可信网络 |
+| VNC | 5900 | 打开已安装的 [TigerVNC Viewer](https://tigervnc.org/) 或 [TightVNC Viewer](https://www.tightvnc.com/download.php)，需将客户端装到 Windows 默认程序目录 |
+
 SSH 支持密码、私钥、私钥＋密码、SSH Agent、键盘交互和无凭据认证。服务器通过键盘交互要求验证码时，MilierX 会弹出验证窗口，验证码仅用于当前验证。
 
 连接 Linux 主机后，点终端右上方的「系统监控」，可查看系统与运行时间、CPU 核心负载、内存、网络流量和磁盘读写及容量。指标通过当前 SSH 连接采集，无需安装代理。面板约每两秒刷新，切换会话时暂停，点「停止监控」即可关闭。
@@ -88,7 +97,7 @@ AI 结合当前会话资料提出命令，每条命令需手动确认后发送�
 
 提供 `milierx_terminal_list`、`milierx_terminal_read`、`milierx_terminal_send` 和 `milierx_sftp_list`。只向客户端暴露已授权会话，输出读取从授权后开始；每次发送命令均需桌面单独确认，不能记住或自动批准。全局 MCP 开关、工具白名单和访问级别同时生效。
 
-本轮已完成分组、工具栏、AI、HTTP MCP、SSH/SFTP 和 SQLite 的隔离桌面验收。AI 使用本机响应夹具，外部模型与生产数据库兼容性仍需对应环境验证。RDP/VNC、高级隧道与跳板、XTerminal 配置导入及断点续传仍属于后续阶段。
+本轮已完成分组、工具栏、AI、HTTP MCP、SSH/SFTP 和 SQLite 的隔离桌面验收。AI 使用本机响应夹具，外部模型与生产数据库兼容性仍需对应环境验证。高级隧道与跳板、XTerminal 配置导入及断点续传仍属于后续阶段。
 
 ## 已知问题与来源
 

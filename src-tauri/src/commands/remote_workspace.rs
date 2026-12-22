@@ -25,6 +25,8 @@ mod remote_output;
 use remote_output::OutputBuffer;
 #[path = "remote_monitor.rs"]
 mod remote_monitor;
+#[path = "remote_telnet.rs"]
+mod remote_telnet;
 
 #[derive(Default)]
 pub struct RemoteWorkspace {
@@ -64,7 +66,7 @@ struct Transfer {
 }
 enum ControlSender {
     Local(std::sync::mpsc::SyncSender<Control>),
-    Ssh(tokio::sync::mpsc::Sender<Control>),
+    Network(tokio::sync::mpsc::Sender<Control>),
 }
 enum Control {
     Write(Vec<u8>),
@@ -87,7 +89,7 @@ impl Session {
         }
         match self.control.lock().map_err(err)?.as_ref() {
             Some(ControlSender::Local(sender)) => sender.try_send(control).map_err(err),
-            Some(ControlSender::Ssh(sender)) => sender.try_send(control).map_err(err),
+            Some(ControlSender::Network(sender)) => sender.try_send(control).map_err(err),
             None => Err("会话尚未连接".into()),
         }
     }
@@ -99,7 +101,7 @@ impl Session {
                     ControlSender::Local(tx) => {
                         let _ = tx.try_send(Control::Close);
                     }
-                    ControlSender::Ssh(tx) => {
+                    ControlSender::Network(tx) => {
                         let _ = tx.try_send(Control::Close);
                     }
                 }
@@ -116,7 +118,7 @@ impl Session {
         if payload["type"] == "exit" {
             self.exited.store(true, Ordering::Relaxed);
         }
-        if payload["type"] == "data" {
+        if payload["type"] == "data" && self.kind != "telnet" {
             if let Some(data) = payload["dataBase64"].as_str().and_then(|data| STANDARD.decode(data).ok()) {
                 if let Ok(mut output) = self.output.lock() {
                     output.push(&data);
@@ -135,7 +137,7 @@ fn remove_session(app: &AppHandle, id: &str, session: &Arc<Session>) {
         if let Ok(mut sessions) = state.sessions.lock() {
             // A tab can reopen using the same UUID while an old worker drains.
             if sessions.get(id).is_some_and(|current| Arc::ptr_eq(current, session)) {
-                if session.exited.load(Ordering::Relaxed) {
+                if session.exited.load(Ordering::Relaxed) && session.kind != "telnet" {
                     if let (Ok(mut retired), Ok(output)) = (state.retired.lock(), session.output.lock()) {
                         if retired.len() >= 32 {
                             if let Some(old) = retired.keys().next().cloned() {
@@ -366,7 +368,11 @@ fn session_target_label(config: &OpenConfig) -> String {
             .take(limit)
             .collect::<String>()
     };
-    format!("{}@{}:{}", visible(&config.username, 128), visible(&config.host, 512), config.port)
+    let host = visible(&config.host, 512);
+    if config.kind == "telnet" {
+        return format!("{host}:{}", config.port);
+    }
+    format!("{}@{host}:{}", visible(&config.username, 128), config.port)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,6 +424,7 @@ pub async fn milierx_terminal_open(
             match config.kind.as_str() {
                 "local" => open_local(app.clone(), session.clone(), config).await,
                 "ssh" => open_ssh(app.clone(), session.clone(), config).await,
+                "telnet" => open_telnet(app.clone(), session.clone(), config).await,
                 _ => Err("不支持的终端类型".into()),
             }
         } => result,
@@ -710,7 +717,7 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
         *session.sftp.lock().map_err(err)? = Some(Arc::new(sftp));
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    session.install_control(ControlSender::Ssh(tx))?;
+    session.install_control(ControlSender::Network(tx))?;
     let handle = Arc::new(pending_ssh.finish());
     *session.ssh.lock().map_err(err)? = Some(handle.clone());
     let session_id = config.session_id.clone();
@@ -772,6 +779,60 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
         remove_session(&app, &session_id, &session);
     });
     Ok(OpenResult { sftp_available, sftp_error })
+}
+
+async fn open_telnet(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> Result<OpenResult, String> {
+    let host = super::remote_desktop::remote_address(&config.host, config.port)?;
+    let mut socket = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), config.port)))
+        .await
+        .map_err(|_| "Telnet 连接超时".to_string())?
+        .map_err(|error| format!("Telnet 连接失败：{error}"))?;
+    socket.set_nodelay(true).map_err(err)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    session.install_control(ControlSender::Network(tx))?;
+    let id = config.session_id;
+    let mut telnet = remote_telnet::Telnet::new(config.cols, config.rows);
+    tauri::async_runtime::spawn(async move {
+        let run = async {
+            let mut buffer = [0; 16384];
+            loop {
+                let outbound = tokio::select! {
+                    command = rx.recv() => match command {
+                        Some(Control::Write(bytes)) => telnet.write(&bytes),
+                        Some(Control::Resize(cols, rows)) => telnet.resize(cols, rows),
+                        Some(Control::Close) | None => break,
+                    },
+                    incoming = socket.read(&mut buffer) => {
+                        let count = incoming?;
+                        if count == 0 {
+                            break;
+                        }
+                        let (output, reply) = telnet.read(&buffer[..count]);
+                        if !output.is_empty() {
+                            session.emit(&app, &id, serde_json::json!({"type":"data","dataBase64":STANDARD.encode(output)}));
+                        }
+                        reply
+                    }
+                };
+                if !outbound.is_empty() {
+                    tokio::time::timeout(Duration::from_secs(10), socket.write_all(&outbound)).await??;
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let result = tokio::select! {
+            biased;
+            _ = session.cancel.cancelled() => Ok(()),
+            result = run => result,
+        };
+        let exit_code = i32::from(result.is_err());
+        if let Err(error) = result {
+            session.emit(&app, &id, serde_json::json!({"type":"error","message":format!("Telnet 连接中断：{error}")}));
+        }
+        session.emit(&app, &id, serde_json::json!({"type":"exit","exitCode":exit_code}));
+        remove_session(&app, &id, &session);
+    });
+    Ok(OpenResult { sftp_available: false, sftp_error: None })
 }
 
 #[tauri::command]
@@ -901,6 +962,9 @@ pub fn milierx_terminal_mcp_grant(
     enabled: bool,
 ) -> Result<McpGrantStatus, String> {
     let session = state.session(&session_id, window.label())?;
+    if session.kind == "telnet" {
+        return Err("Telnet 会话不支持 MCP 共享。".into());
+    }
     if session.cancel.is_cancelled() || session.exited.load(Ordering::Relaxed) {
         return Err("会话已关闭".into());
     }

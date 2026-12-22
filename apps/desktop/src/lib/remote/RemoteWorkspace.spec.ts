@@ -15,11 +15,11 @@ vi.mock("@/components/remote/TerminalPane.vue", async () => {
   const { defineComponent, h, onMounted } = await import("vue");
   return {
     default: defineComponent({
-      props: ["sessionId", "useSavedCredentials"],
+      props: ["sessionId", "useSavedCredentials", "kind"],
       emits: ["ready", "ended", "error"],
       setup(props, { emit }) {
         onMounted(() => emit("ready", false));
-        return () => h("div", { "data-session-id": props.sessionId, "data-use-saved": props.useSavedCredentials === true }, [
+        return () => h("div", { "data-session-id": props.sessionId, "data-use-saved": props.useSavedCredentials === true, "data-session-kind": props.kind }, [
           h("button", { onClick: () => emit("ended") }, "end session"),
         ]);
       },
@@ -73,6 +73,58 @@ afterEach(async () => {
 });
 
 describe("host workspace interactions", () => {
+  it.each([
+    ["rdp", "RDP", 3389, "Windows 远程桌面"],
+    ["vnc", "VNC", 5900, "TigerVNC Viewer"],
+  ] as const)("saves %s and hands its actual endpoint to the desktop viewer", async (protocol, label, port, client) => {
+    mocks.invoke.mockResolvedValue(client);
+    mount().newHost();
+    await flush();
+    const select = dialog("SSH 主机配置").querySelector("select")!;
+    select.value = protocol;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    const form = dialog(`${label} 主机配置`);
+    expect(form.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe(String(port));
+    expect(form.querySelector('input[autocomplete="username"], input[type="password"]')).toBeNull();
+    input(form.querySelector('input[placeholder="IP 或域名"]')!, "desktop.example.test");
+    submit(form);
+    await flush();
+    expect(readHostProfiles()).toMatchObject([{ protocol, host: "desktop.example.test", port, username: "" }]);
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_remote_desktop_open", { protocol, host: "desktop.example.test", port });
+    expect(root.querySelector('[role="status"]')?.textContent).toContain(client);
+    expect(root.querySelector("[data-session-id]")).toBeNull();
+  });
+
+  it("keeps the VNC form open and shows why the external client could not start", async () => {
+    saveHostProfiles([{ ...host, protocol: "vnc", port: 5901 }]);
+    mocks.invoke.mockRejectedValue("找不到 VNC 客户端");
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    submit(dialog("VNC 主机配置"));
+    await flush();
+    expect(dialog("VNC 主机配置").querySelector('[role="alert"]')?.textContent).toContain("找不到 VNC 客户端");
+    expect(root.querySelector("[data-session-id]")).toBeNull();
+  });
+
+  it("opens Telnet in a terminal tab and keeps it out of AI and MCP context", async () => {
+    saveHostProfiles([{ ...host, protocol: "telnet", port: 2323 }]);
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    const form = dialog("Telnet 主机配置");
+    expect(form.textContent).toContain("明文");
+    expect(form.querySelector('input[type="password"]')).toBeNull();
+    submit(form);
+    await flush();
+    expect(root.querySelector('[data-session-kind="telnet"]')).toBeTruthy();
+    expect(button("Telnet 会话不支持 MCP").disabled).toBe(true);
+    expect(mocks.contexts.mock.calls.every(([context]) => context === null)).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("milierx_remote_desktop_open", expect.anything());
+    expect(root.querySelector("[data-sftp-pane]")).toBeNull();
+  });
+
   it("creates, renames and deletes empty groups through usable dialog controls", async () => {
     mount();
     button("新建分组").click();

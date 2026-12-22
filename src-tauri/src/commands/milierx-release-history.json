@@ -1,6 +1,12 @@
 {
-  "updatedAt": "2026-12-21T13:57:45Z",
+  "updatedAt": "2026-12-22T11:40:24Z",
   "releases": [
+    {
+      "tag": "v0.1.7",
+      "name": "MilierX 0.1.7",
+      "date": "2026-12-22T11:40:24Z",
+      "markdown": "MilierX 0.1.7 修复 Windows x64 安装后启动时提示缺少 VCRUNTIME140.dll 的问题。\n\n- Windows 主程序已静态链接 Visual C++ 运行库。更新后的安装版和便携版可直接启动，无需额外安装 Visual C++ 运行库。\n- 发布前会检查 Windows 程序的 DLL 依赖，避免同类问题再次随版本发布。\n- 可覆盖安装旧版。便携版可解压到原目录并保留已有 data 目录。旧版无法启动时，请直接下载本版本。\n\nWindows x64 包使用生产前端和 Rust 调试构建配置，附应用内更新签名及 SHA-256 校验清单。"
+    },
     {
       "tag": "v0.1.6",
       "name": "MilierX 0.1.6",
