@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -10,12 +11,15 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import tomllib
 from zipfile import ZipFile
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+verify_windows_runtime = import_module("milierx-package-update").verify_windows_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "hw10181913/MilierX"
@@ -86,9 +90,13 @@ def verify_assets(directory, version, config):
         manifest = json.loads(archive.read("portable-update.json"))
         require(manifest["version"] == version and manifest["arch"] == "x64",
                 "Portable update metadata does not match the release version and architecture.")
-        with archive.open(manifest["executable"]) as stream:
-            require(hashlib.file_digest(stream, "sha256").hexdigest() == manifest["executable_sha256"],
-                    "Portable executable does not match its SHA-256.")
+        require(manifest["executable"] == "MilierX.exe", "Unexpected portable executable name.")
+        with TemporaryDirectory() as temporary:
+            executable = Path(archive.extract("MilierX.exe", temporary))
+            with executable.open("rb") as stream:
+                require(hashlib.file_digest(stream, "sha256").hexdigest() == manifest["executable_sha256"],
+                        "Portable executable does not match its SHA-256.")
+            verify_windows_runtime(executable)
     return assets
 
 
@@ -167,7 +175,8 @@ def main():
         require(not directory.exists(),
                 "A delivery directory already exists. Use --assets-dir for verified output from this commit.")
         profile = "debug" if args.debug else "release"
-        run("node", "scripts/milierx-build.mjs", *(["--debug"] if args.debug else []), capture=False)
+        run("node", "scripts/milierx-build.mjs", "--target", "x86_64-pc-windows-msvc",
+            *(["--debug"] if args.debug else []), capture=False)
         run(sys.executable, "scripts/milierx-package-update.py", "--profile", profile,
             capture=False, env=os.environ)
     assets = verify_assets(directory, version, config)

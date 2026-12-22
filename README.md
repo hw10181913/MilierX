@@ -2,12 +2,14 @@
 
 MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台，以 dbx 源码为基础整合远程运维流程。
 
-- 版本 0.1.6（Windows x64）
+- 版本 0.1.7（Windows x64）
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
 
 项目仓库：[hw10181913/MilierX](https://github.com/hw10181913/MilierX)。Windows 安装包和便携版可在 [GitHub Releases](https://github.com/hw10181913/MilierX/releases) 下载。
+
+Windows x64 版自 0.1.7 起内置 Visual C++ 运行库。如果旧版启动时提示缺少 `VCRUNTIME140.dll`，可下载新版覆盖安装，或安装[微软官方 Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
 ## 开发
 
