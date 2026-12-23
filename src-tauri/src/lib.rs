@@ -2784,6 +2784,7 @@ pub fn run() {
         })
         .invoke_handler(migration_gate::guard_handler(route_external_commands(tauri::generate_handler![
             commands::remote_workspace::milierx_terminal_open,
+            commands::remote_workspace::milierx_terminal_test,
             commands::remote_desktop::milierx_remote_desktop_open,
             commands::remote_credentials::milierx_host_credentials_status,
             commands::remote_credentials::milierx_host_credentials_save,

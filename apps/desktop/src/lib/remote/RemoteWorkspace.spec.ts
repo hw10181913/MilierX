@@ -73,6 +73,46 @@ afterEach(async () => {
 });
 
 describe("host workspace interactions", () => {
+  it("tests SSH with unsaved values and never opens a tab or saves a credential", async () => {
+    mocks.invoke.mockResolvedValue("authenticated");
+    mount().newHost();
+    await flush();
+    const form = dialog("SSH 主机配置");
+    input(form.querySelector('input[placeholder="IP 或域名"]')!, "test.example.test");
+    input(form.querySelector('input[autocomplete="username"]')!, "operator");
+    input(form.querySelector('input[type="password"]')!, "fixture-password");
+    button("测试连接").click();
+    await flush();
+    expect(form.querySelector('[role="status"]')?.textContent).toContain("身份验证已通过");
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_terminal_test", { config: expect.objectContaining({ kind: "ssh", host: "test.example.test", username: "operator", password: "fixture-password" }) });
+    expect(readHostProfiles()).toHaveLength(0);
+    expect(root.querySelector("[data-session-id]")).toBeNull();
+    input(form.querySelector('input[type="password"]')!, "invalid-test-password");
+    await flush();
+    expect(form.textContent).not.toContain("身份验证已通过");
+    mocks.invoke.mockRejectedValue("SSH authentication failed");
+    button("测试连接").click();
+    await flush();
+    expect(form.querySelector('[role="alert"]')?.textContent).toContain("SSH authentication failed");
+  });
+
+  it("reports RDP port reachability without launching the viewer", async () => {
+    mocks.invoke.mockResolvedValue("reachable");
+    mount().newHost();
+    await flush();
+    const select = dialog("SSH 主机配置").querySelector("select")!;
+    select.value = "rdp";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    const form = dialog("RDP 主机配置");
+    input(form.querySelector('input[placeholder="IP 或域名"]')!, "desk.example.test");
+    button("测试连接").click();
+    await flush();
+    expect(form.querySelector('[role="status"]')?.textContent).toContain("端口可达");
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_terminal_test", { config: expect.objectContaining({ kind: "rdp", host: "desk.example.test", port: 3389 }) });
+    expect(readHostProfiles()).toHaveLength(0);
+  });
+
   it.each([
     ["rdp", "RDP", 3389, "Windows 远程桌面"],
     ["vnc", "VNC", 5900, "TigerVNC Viewer"],

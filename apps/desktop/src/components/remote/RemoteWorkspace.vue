@@ -4,10 +4,14 @@ import { uuid } from "@/lib/common/utils";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Activity, Terminal, Server, Plus, Search, X, Pencil, Trash2, FileUp, Monitor, ChevronDown, PanelRightClose, PanelRightOpen, RotateCw, FolderPlus, Bot, PlugZap } from "@lucide/vue";
 import TerminalPane from "./TerminalPane.vue";
+import HostImportDialog from "./HostImportDialog.vue";
+import TerminalAppearanceDialog from "./TerminalAppearanceDialog.vue";
 import SftpPane from "./SftpPane.vue";
 import HostMonitorPane from "./HostMonitorPane.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
-import { addHostGroup, credentialScope, deleteHostGroup, DEFAULT_HOST_GROUP, HOST_WORKSPACE_RESTORED, hostAuthMethod, hostProtocols, normalizeHostGroups, readHostGroups, readHostProfiles, renameHostGroup, sanitizeProfile, saveHostWorkspace, remoteInvoke, usesKey, usesPassword, type CredentialStatus, type HostProfile, type HostProtocol, type HostWorkspace, type TerminalKind } from "@/lib/remote/workspace";
+import { addHostGroup, credentialScope, deleteHostGroup, DEFAULT_HOST_GROUP, HOST_WORKSPACE_RESTORED, hostAuthMethod, hostProtocols, normalizeHostGroups, readHostGroups, readHostProfiles, renameHostGroup, sanitizeProfile, saveHostWorkspace, remoteInvoke, terminalConnectionFields, usesKey, usesPassword, type CredentialStatus, type HostProfile, type HostProtocol, type HostWorkspace, type TerminalKind } from "@/lib/remote/workspace";
+import { maxHosts, newHostImports } from "@/lib/remote/hostImport";
+import { readTerminalAppearance } from "@/lib/remote/terminalThemes";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isWindows } from "@/lib/backend/platform";
 import type { SshTunnelConfig } from "@/types/database";
@@ -55,8 +59,11 @@ watch(
 const showForm = ref(false);
 const reconnectingId = ref<string | null>(null);
 const formError = ref("");
+const testStatus = ref("");
+const testing = ref(false);
 const workspaceError = ref("");
 const workspaceStatus = ref("");
+const appearance = ref(readTerminalAppearance());
 const emptyProfile = (group = DEFAULT_HOST_GROUP): HostProfile => ({ id: uuid(), name: "", group, host: "", port: 22, username: "root", authMethod: "password", keyPath: "" });
 const form = ref(emptyProfile());
 const protocol = computed(() => form.value.protocol ?? "ssh");
@@ -76,7 +83,13 @@ const hasSaved = computed(() => !!(saved.value?.password || saved.value?.passphr
 const scopeKey = computed(() => JSON.stringify(credentialScope(form.value)));
 const formTitle = ref("添加主机");
 const hostInput = ref<HTMLInputElement>();
+const formBusy = computed(() => saving.value || testing.value);
 let returnFocus: HTMLElement | null = null;
+
+watch([showForm, scopeKey, password, passphrase, useSaved, protocol], () => {
+  testStatus.value = "";
+  formError.value = "";
+}, { flush: "sync" });
 
 watch(() => [showForm.value, scopeKey.value] as const, ([visible], _, onCleanup) => {
   saved.value = undefined;
@@ -162,6 +175,7 @@ const databaseHosts = computed(() =>
     .filter((profile) => [profile.name, profile.host, profile.username, profile.group].some((value) => value.toLowerCase().includes(search.value.trim().toLowerCase()))),
 );
 function edit(profile?: HostProfile, group = DEFAULT_HOST_GROUP, title = profile ? "编辑主机" : "添加主机") {
+  if (formBusy.value) return;
   if (!showForm.value && document.activeElement instanceof HTMLElement) returnFocus = document.activeElement;
   reconnectingId.value = null;
   form.value = profile ? { ...profile } : emptyProfile(group);
@@ -174,7 +188,7 @@ function edit(profile?: HostProfile, group = DEFAULT_HOST_GROUP, title = profile
   void nextTick(() => hostInput.value?.focus());
 }
 function dismissForm() {
-  if (!saving.value) showForm.value = false;
+  if (!formBusy.value) showForm.value = false;
 }
 function keepFormFocus(event: KeyboardEvent) {
   if (!(event.currentTarget instanceof HTMLFormElement)) return;
@@ -192,6 +206,14 @@ function applyWorkspace(next: HostWorkspace) {
 }
 function workspaceState(): HostWorkspace {
   return { profiles: profiles.value, groups: allGroups.value };
+}
+function importHosts(candidates: HostProfile[]) {
+  const current = readHostProfiles();
+  const additions = newHostImports(current, candidates);
+  if (current.length + additions.length > maxHosts) throw new Error(`工作台最多可保存 ${maxHosts} 条连接。`);
+  const next = [...current, ...additions];
+  applyWorkspace({ profiles: next, groups: normalizeHostGroups(readHostGroups(current), next) });
+  workspaceStatus.value = `已导入 ${additions.length} 条连接。`;
 }
 function toggleGroup(name: string) {
   try {
@@ -225,29 +247,50 @@ function saveGroup() {
     groupError.value = String(error);
   }
 }
+function formConnection() {
+  if (!form.value.host.trim()) throw new Error("请填写主机地址。");
+  if (sshForm.value && !form.value.username.trim()) throw new Error("请填写 SSH 用户名。");
+  if (!Number.isInteger(Number(form.value.port)) || Number(form.value.port) < 1 || Number(form.value.port) > 65535) throw new Error("端口应在 1–65535 之间。");
+  if (needsKey.value && !form.value.keyPath.trim()) throw new Error("请选择私钥文件。");
+  const profile = sanitizeProfile(form.value);
+  const secret = needsPassword.value ? password.value : "";
+  const phrase = needsKey.value ? passphrase.value : "";
+  const previous = profiles.value.find((candidate) => candidate.id === profile.id);
+  const scope = credentialScope(profile);
+  const identityChanged = previous && JSON.stringify(credentialScope(previous)) !== JSON.stringify(scope);
+  const useExisting = canSaveCredentials && !!previous && !identityChanged && useSaved.value &&
+    !!((saved.value?.password && !secret) || (saved.value?.passphrase && !phrase));
+  return { profile, secret, phrase, previous, scope, identityChanged, useExisting };
+}
+async function testConnection() {
+  if (!desktop || formBusy.value) return;
+  testing.value = true;
+  testStatus.value = formError.value = "";
+  try {
+    const { profile, secret, phrase, useExisting } = formConnection();
+    const outcome = await remoteInvoke<"authenticated" | "reachable">("terminal_test", { config: {
+      ...terminalConnectionFields(profile, secret, phrase, useExisting),
+      kind: profile.protocol ?? "ssh",
+    } });
+    testStatus.value = outcome === "authenticated" ? "SSH 连接成功，身份验证已通过。" : "端口可达。登录验证请在连接后完成。";
+  } catch (cause) {
+    formError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    testing.value = false;
+  }
+}
 async function save(connect = false) {
-  if (saving.value || (connect && (!desktop || (externalViewer.value && !windowsDesktop)))) return;
+  if (formBusy.value || (connect && (!desktop || (externalViewer.value && !windowsDesktop)))) return;
   saving.value = true;
   formError.value = "";
   try {
-    if (!form.value.host.trim()) throw new Error("请填写主机地址。");
-    if (sshForm.value && !form.value.username.trim()) throw new Error("请填写 SSH 用户名。");
-    if (!Number.isInteger(Number(form.value.port)) || Number(form.value.port) < 1 || Number(form.value.port) > 65535) throw new Error("端口应在 1–65535 之间。");
-    if (needsKey.value && !form.value.keyPath.trim()) throw new Error("请选择私钥文件。");
-    const profile = sanitizeProfile(form.value);
-    const secret = needsPassword.value ? password.value : "";
-    const phrase = needsKey.value ? passphrase.value : "";
+    const { profile, secret, phrase, previous, scope, identityChanged, useExisting } = formConnection();
     const shouldRemember = canSaveCredentials && remember.value && !!(secret || phrase);
-    const previous = profiles.value.find((candidate) => candidate.id === profile.id);
-    const scope = credentialScope(profile);
-    const identityChanged = previous && JSON.stringify(credentialScope(previous)) !== JSON.stringify(scope);
-    const useExisting = canSaveCredentials && useSaved.value &&
-      !!((saved.value?.password && !secret) || (saved.value?.passphrase && !phrase));
     const nextProfiles = profiles.value.filter((candidate) => candidate.id !== profile.id);
     const previousIndex = profiles.value.findIndex((candidate) => candidate.id === profile.id);
     if (previousIndex >= 0) nextProfiles.splice(previousIndex, 0, profile);
     else nextProfiles.push(profile);
-    if (identityChanged && canSaveCredentials && (previous.protocol ?? "ssh") === "ssh") {
+    if (previous && identityChanged && canSaveCredentials && (previous.protocol ?? "ssh") === "ssh") {
       await credentialWrites.get(profile.id);
       await remoteInvoke("host_credentials_forget", { scope: credentialScope(previous) });
     }
@@ -399,11 +442,15 @@ defineExpose({
   <div class="remote-workspace flex h-full min-h-0 bg-background text-foreground">
     <aside class="flex w-60 shrink-0 flex-col border-r bg-muted/15">
       <div class="flex h-14 items-center gap-2 border-b px-3">
-        <Server class="h-4 w-4 text-primary" /><span class="text-sm font-semibold">主机与终端</span><button class="ml-auto rounded p-1.5 hover:bg-muted" title="新建分组" aria-label="新建分组" @click="openGroupAction('create')"><FolderPlus class="h-4 w-4" /></button
+        <Server class="h-4 w-4 text-primary" /><span class="text-sm font-semibold">终端工作台</span><button class="ml-auto rounded p-1.5 hover:bg-muted" title="新建分组" aria-label="新建分组" @click="openGroupAction('create')"><FolderPlus class="h-4 w-4" /></button
         ><button class="rounded p-1.5 hover:bg-muted" title="添加主机" aria-label="添加主机" @click="edit()"><Plus class="h-4 w-4" /></button>
       </div>
       <div class="p-3">
         <div class="flex items-center gap-2 rounded-lg border bg-background px-2.5 py-2"><Search class="h-3.5 w-3.5 text-muted-foreground" /><input ref="searchInput" v-model="search" placeholder="搜索主机或分组" aria-label="搜索主机" class="w-full bg-transparent text-xs outline-none" /></div>
+        <div class="mt-2 flex gap-2">
+          <HostImportDialog :groups="allGroups" :profiles="profiles" :commit="importHosts" />
+          <TerminalAppearanceDialog :appearance="appearance" @saved="appearance = $event" />
+        </div>
       </div>
       <p v-if="workspaceError" role="alert" class="px-3 pb-2 text-xs text-destructive">{{ workspaceError }}</p>
       <p v-if="workspaceStatus" role="status" class="px-3 pb-2 text-xs text-muted-foreground">{{ workspaceStatus }}</p>
@@ -509,6 +556,7 @@ defineExpose({
             :password="tab.password"
             :passphrase="tab.passphrase"
             :use-saved-credentials="tab.useSavedCredentials"
+            :theme="appearance.theme"
             @ready="connected(tab, $event)"
             @ended="ended(tab)"
             @error="tab.error = $event"
@@ -533,9 +581,9 @@ defineExpose({
         <header class="mb-5 flex items-center gap-2">
           <Server class="size-4 text-primary" />
           <h2 class="text-base font-semibold">{{ formTitle }}</h2>
-          <button type="button" class="ml-auto rounded p-1 hover:bg-muted" aria-label="关闭主机配置" :disabled="saving" @click="dismissForm"><X class="size-4" /></button>
+          <button type="button" class="ml-auto rounded p-1 hover:bg-muted" aria-label="关闭主机配置" :disabled="formBusy" @click="dismissForm"><X class="size-4" /></button>
         </header>
-        <fieldset :disabled="saving" class="min-w-0">
+        <fieldset :disabled="formBusy" class="min-w-0">
           <div class="grid grid-cols-[minmax(0,1fr)_minmax(6rem,0.6fr)] gap-3 text-xs">
             <label class="form-field col-span-2">连接协议
               <select :value="protocol" @change="switchProtocol">
@@ -597,10 +645,12 @@ defineExpose({
           <p v-else class="mt-3 text-xs leading-5 text-muted-foreground">适用于允许无凭据认证的 SSH 服务。</p>
         </fieldset>
         <p v-if="formError" role="alert" class="mt-3 text-xs text-destructive">{{ formError }}</p>
-        <footer class="mt-5 flex items-center justify-end gap-2 border-t pt-4">
-          <button type="button" class="rounded-lg px-3 py-2 text-xs hover:bg-muted" :disabled="saving" @click="dismissForm">取消</button>
-          <button type="button" class="rounded-lg border px-4 py-2 text-xs hover:bg-muted disabled:opacity-40" :disabled="saving" @click="save(false)">仅保存</button>
-          <button v-if="desktop" type="submit" class="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground disabled:opacity-40" :disabled="saving || (externalViewer && !windowsDesktop)">
+        <p v-if="testing || testStatus" role="status" class="mt-3 text-xs text-foreground">{{ testing ? "正在测试连接…" : testStatus }}</p>
+        <footer class="mt-5 flex flex-wrap items-center justify-end gap-2 border-t pt-4">
+          <button v-if="desktop" type="button" class="mr-auto rounded-lg border px-3 py-2 text-xs hover:bg-muted disabled:opacity-40" :disabled="formBusy" @click="testConnection">测试连接</button>
+          <button type="button" class="rounded-lg px-3 py-2 text-xs hover:bg-muted" :disabled="formBusy" @click="dismissForm">取消</button>
+          <button type="button" class="rounded-lg border px-4 py-2 text-xs hover:bg-muted disabled:opacity-40" :disabled="formBusy" @click="save(false)">仅保存</button>
+          <button v-if="desktop" type="submit" class="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground disabled:opacity-40" :disabled="formBusy || (externalViewer && !windowsDesktop)">
             <component :is="externalViewer ? Monitor : Terminal" class="size-3.5" />{{ saving ? "正在处理…" : formTitle === "添加主机" ? "保存并连接" : "连接" }}
           </button>
         </footer>

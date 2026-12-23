@@ -327,9 +327,18 @@ async fn commit_download(part: &str, target: &str, overwrite: bool) -> Result<()
 #[serde(rename_all = "camelCase")]
 pub struct OpenConfig {
     session_id: String,
-    kind: String,
     #[serde(default)]
     shell: String,
+    #[serde(flatten)]
+    connection: RemoteConnection,
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteConnection {
+    kind: String,
     #[serde(default)]
     host: String,
     #[serde(default = "ssh_port")]
@@ -346,15 +355,14 @@ pub struct OpenConfig {
     passphrase: String,
     #[serde(default)]
     saved_profile_id: Option<String>,
-    cols: u16,
-    rows: u16,
 }
 fn ssh_port() -> u16 {
     22
 }
 
 fn session_target_label(config: &OpenConfig) -> String {
-    if config.kind == "local" {
+    let connection = &config.connection;
+    if connection.kind == "local" {
         return match config.shell.as_str() {
             "cmd" => "CMD",
             "wsl" => "WSL",
@@ -368,11 +376,11 @@ fn session_target_label(config: &OpenConfig) -> String {
             .take(limit)
             .collect::<String>()
     };
-    let host = visible(&config.host, 512);
-    if config.kind == "telnet" {
-        return format!("{host}:{}", config.port);
+    let host = visible(&connection.host, 512);
+    if connection.kind == "telnet" {
+        return format!("{host}:{}", connection.port);
     }
-    format!("{}@{host}:{}", visible(&config.username, 128), config.port)
+    format!("{}@{host}:{}", visible(&connection.username, 128), connection.port)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -391,7 +399,7 @@ pub async fn milierx_terminal_open(
     validate_id(&config.session_id)?;
     let session = Arc::new(Session {
         owner: window.label().into(),
-        kind: config.kind.clone(),
+        kind: config.connection.kind.clone(),
         label: session_target_label(&config),
         output: Mutex::new(OutputBuffer::default()),
         mcp_grant: Mutex::new(McpGrant::default()),
@@ -421,7 +429,7 @@ pub async fn milierx_terminal_open(
     let result = tokio::select! {
         _ = canceled.cancelled() => Err("连接已取消".into()),
         result = async {
-            match config.kind.as_str() {
+            match config.connection.kind.as_str() {
                 "local" => open_local(app.clone(), session.clone(), config).await,
                 "ssh" => open_ssh(app.clone(), session.clone(), config).await,
                 "telnet" => open_telnet(app.clone(), session.clone(), config).await,
@@ -627,7 +635,7 @@ async fn request_success(
     .map_err(|_| "SSH 通道请求超时".to_string())?
 }
 
-async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig) -> Result<OpenResult, String> {
+async fn authenticate_ssh(app: &AppHandle, config: &mut RemoteConnection) -> Result<PendingSsh, String> {
     if config.host.trim().is_empty() || config.username.trim().is_empty() || config.port == 0 {
         return Err("请填写主机、端口和用户名".into());
     }
@@ -654,7 +662,7 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
             config.passphrase = saved.passphrase;
         }
     }
-    let pending_ssh = PendingSsh(Some(
+    Ok(PendingSsh(Some(
         connect_and_authenticate(
             &config.host,
             config.port,
@@ -673,7 +681,27 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
             "",
         )
         .await?,
-    ));
+    )))
+}
+
+#[tauri::command]
+pub async fn milierx_terminal_test(app: AppHandle, mut config: RemoteConnection) -> Result<&'static str, String> {
+    match config.kind.as_str() {
+        "ssh" => {
+            let connection = authenticate_ssh(&app, &mut config).await?;
+            drop(connection);
+            Ok("authenticated")
+        }
+        "telnet" | "rdp" | "vnc" => {
+            connect_remote_tcp(&config.host, config.port).await?;
+            Ok("reachable")
+        }
+        _ => Err("不支持测试该连接协议。".into()),
+    }
+}
+
+async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig) -> Result<OpenResult, String> {
+    let pending_ssh = authenticate_ssh(&app, &mut config.connection).await?;
     let handle = pending_ssh.handle();
     let mut channel = tokio::time::timeout(Duration::from_secs(15), handle.channel_open_session())
         .await
@@ -781,12 +809,17 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
     Ok(OpenResult { sftp_available, sftp_error })
 }
 
-async fn open_telnet(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> Result<OpenResult, String> {
-    let host = super::remote_desktop::remote_address(&config.host, config.port)?;
-    let mut socket = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), config.port)))
+async fn connect_remote_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
+    let host = super::remote_desktop::remote_address(host, port)?;
+    tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port)))
         .await
-        .map_err(|_| "Telnet 连接超时".to_string())?
-        .map_err(|error| format!("Telnet 连接失败：{error}"))?;
+        .map_err(|_| "连接超时".to_string())?
+        .map_err(|error| format!("连接失败：{error}"))
+}
+
+async fn open_telnet(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> Result<OpenResult, String> {
+    let mut socket = connect_remote_tcp(&config.connection.host, config.connection.port).await
+        .map_err(|error| format!("Telnet {error}"))?;
     socket.set_nodelay(true).map_err(err)?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     session.install_control(ControlSender::Network(tx))?;
@@ -1345,7 +1378,7 @@ mod tests {
         let label = session_target_label(&config);
         assert_eq!(label, "operator@server.example.test:2222");
         assert!(!label.contains("PRIVATE"));
-        config.kind = "local".into();
+        config.connection.kind = "local".into();
         for (shell, expected) in [("powershell", "PowerShell"), ("cmd", "CMD"), ("wsl", "WSL")] {
             config.shell = shell.into();
             assert_eq!(session_target_label(&config), expected);

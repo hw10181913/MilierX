@@ -6060,7 +6060,7 @@ watch(
 
         <nav v-if="!isDetachedWindowContext" aria-label="工作台切换" class="flex h-10 shrink-0 items-center gap-1 border-b bg-muted/10 px-4">
           <button type="button" class="rounded-md px-4 py-1.5 text-xs font-medium transition-colors" :class="milierxSurface === 'database' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'" @click="milierxSurface = 'database'">数据库工作台</button>
-          <button type="button" class="rounded-md px-4 py-1.5 text-xs font-medium transition-colors" :class="milierxSurface === 'remote' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'" @click="milierxSurface = 'remote'">主机与终端</button>
+          <button type="button" class="rounded-md px-4 py-1.5 text-xs font-medium transition-colors" :class="milierxSurface === 'remote' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'" @click="milierxSurface = 'remote'">终端工作台</button>
           <span class="ml-auto text-[10px] tracking-wide text-muted-foreground">MilierX · 数据库 / SSH / SFTP</span>
         </nav>
         <div data-workspace-layout class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">

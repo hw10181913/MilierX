@@ -115,7 +115,7 @@ async function main() {
   // reload before checking the normal workspace and xterm integration.
   await page.reload();
   await page.waitForFunction(() => document.body.textContent.includes('数据库工作台'), null, { timeout: 30000 });
-  await page.getByRole('button', { name: '主机与终端', exact: true }).click();
+  await page.getByRole('button', { name: '终端工作台', exact: true }).click();
   await page.getByRole('button', { name: 'PowerShell', exact: true }).click();
   await page.locator('.milierx-terminal .xterm-screen').waitFor();
   await page.locator('.xterm-helper-textarea').focus();

@@ -37,6 +37,14 @@ export interface HostWorkspace {
   groups: HostGroup[];
 }
 export const DEFAULT_HOST_GROUP = "默认分组";
+
+export function terminalConnectionFields(profile?: HostProfile, password = "", passphrase = "", useSaved = false) {
+  return {
+    host: profile?.host, port: profile?.port, username: profile?.username,
+    authMethod: profile?.authMethod, keyPath: profile?.keyPath, password, passphrase,
+    savedProfileId: useSaved ? profile?.id : undefined,
+  };
+}
 export interface TerminalEvent {
   sessionId: string;
   type: "data" | "exit" | "error";

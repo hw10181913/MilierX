@@ -10129,7 +10129,7 @@ export default withEnglishFallback({
       full: "高危",
     },
     mcpToolset: {
-      milierxTerminal: { title: "主機與終端", description: "存取已授權的終端、讀取新輸出，逐次確認傳送命令。" },
+      milierxTerminal: { title: "終端工作台", description: "存取已授權的終端、讀取新輸出，逐次確認傳送命令。" },
       milierxSftp: { title: "主機檔案", description: "瀏覽已授權 SSH 工作階段的 SFTP 目錄。" },
       coreDiscovery: { title: "探索與上下文", description: "列出連線和資料庫，為模型取得 Schema 上下文。" },
       sqlQuery: { title: "SQL 查詢", description: "執行查詢和指令碼，每條語句的風險逐次判定。" },

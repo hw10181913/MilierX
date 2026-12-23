@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, h, nextTick, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import type { TerminalEvent } from "./workspace";
+import { readTerminalAppearance, saveTerminalAppearance, terminalPresets, type TerminalTheme } from "./terminalThemes";
 
 interface FakeTerminal {
+  options: { theme: TerminalTheme };
   cols: number; rows: number; write: ReturnType<typeof vi.fn>; writeln: ReturnType<typeof vi.fn>;
   focus: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>;
   data?: (data: string) => void; binary?: (data: string) => void;
@@ -15,7 +17,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   cols = 80; rows = 24;
   write = vi.fn(); writeln = vi.fn(); focus = vi.fn(); dispose = vi.fn();
   data?: (data: string) => void; binary?: (data: string) => void;
-  constructor() { mocks.terminals.push(this); }
+  constructor(readonly options: { theme: TerminalTheme }) { mocks.terminals.push(this); }
   loadAddon() {} open() {}
   onData(callback: (data: string) => void) { this.data = callback; }
   onBinary(callback: (data: string) => void) { this.binary = callback; }
@@ -50,6 +52,21 @@ beforeEach(() => {
 afterEach(async () => { app?.unmount(); app = undefined; opened.resolve({ sftpAvailable: false }); await flush(); root.remove(); vi.unstubAllGlobals(); });
 
 describe("terminal session lifecycle", () => {
+  it("updates the running theme and restores saved custom colors", async () => {
+    localStorage.clear();
+    const theme = ref(terminalPresets.nord.theme);
+    app = createApp({ render: () => h(TerminalPane, { sessionId: "session-one", active: true, kind: "local", theme: theme.value }) });
+    app.mount(root);
+    await flush();
+    expect(mocks.terminals[0]!.options.theme).toEqual(terminalPresets.nord.theme);
+    theme.value = saveTerminalAppearance({ preset: "custom", theme: { ...theme.value, background: "#123456", red: "#e23456" } }).theme;
+    await flush();
+    expect(mocks.terminals[0]!.options.theme).toEqual(readTerminalAppearance().theme);
+    expect(mocks.terminals[0]!.options.theme.background).toBe("#123456");
+    expect(mocks.terminals).toHaveLength(1);
+    localStorage.clear();
+  });
+
   it("installs the output listener before opening and preserves binary output", async () => {
     mount(); await flush();
     expect(mocks.listen.mock.invocationCallOrder[0]).toBeLessThan(mocks.invoke.mock.invocationCallOrder[0]!);

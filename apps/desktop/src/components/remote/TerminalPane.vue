@@ -3,12 +3,14 @@ import { onMounted, onBeforeUnmount, ref, watch, nextTick } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { base64ToBytes, bytesToBase64, remoteInvoke, type HostProfile, type TerminalEvent, type TerminalKind } from "@/lib/remote/workspace";
+import { base64ToBytes, bytesToBase64, remoteInvoke, terminalConnectionFields, type HostProfile, type TerminalEvent, type TerminalKind } from "@/lib/remote/workspace";
+import { terminalPresets, type TerminalTheme } from "@/lib/remote/terminalThemes";
 import "@xterm/xterm/css/xterm.css";
 
-const props = defineProps<{ sessionId: string; active: boolean; kind: TerminalKind; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean }>();
+const props = defineProps<{ sessionId: string; active: boolean; kind: TerminalKind; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean; theme?: TerminalTheme }>();
 const emit = defineEmits<{ ready: [sftpAvailable: boolean]; ended: []; error: [message: string] }>();
 const container = ref<HTMLDivElement>();
+const currentTheme = () => props.theme ?? terminalPresets.milierx.theme;
 let terminal: Terminal | undefined;
 let fit: FitAddon | undefined;
 let observer: ResizeObserver | undefined;
@@ -46,7 +48,7 @@ function input(bytes: Uint8Array) {
 onMounted(async () => {
   try {
     terminal = new Terminal({ cursorBlink: true, fontFamily: '"Cascadia Code", "Consolas", monospace', fontSize: 14, scrollback: 10000,
-      theme: { background: "#101318", foreground: "#e0e4ec", cursor: "#a6e3c3", selectionBackground: "#42516c" }, allowProposedApi: false });
+      theme: currentTheme(), allowProposedApi: false });
     fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.value!); fit.fit();
     unlisten = await listen<TerminalEvent>("milierx-terminal", ({ payload }) => {
       if (payload.sessionId !== props.sessionId || disposed) return;
@@ -63,10 +65,9 @@ onMounted(async () => {
     observer = new ResizeObserver(fitTerminal); observer.observe(container.value!);
     openStarted = true;
     const result = await remoteInvoke<{ sftpAvailable: boolean; sftpError?: string | null }>("terminal_open", { config: {
-      kind: props.kind, shell: props.shell || "powershell", host: props.profile?.host, port: props.profile?.port,
-      username: props.profile?.username, authMethod: props.profile?.authMethod, keyPath: props.profile?.keyPath,
-      sessionId: props.sessionId, password: props.password || "", passphrase: props.passphrase || "", cols: terminal.cols, rows: terminal.rows,
-      savedProfileId: props.useSavedCredentials ? props.profile?.id : undefined,
+      kind: props.kind, shell: props.shell || "powershell",
+      ...terminalConnectionFields(props.profile, props.password, props.passphrase, props.useSavedCredentials),
+      sessionId: props.sessionId, cols: terminal.cols, rows: terminal.rows,
     } });
     if (disposed || sessionEnded) { await closeSession(); return; }
     ready = true; emit("ready", result.sftpAvailable);
@@ -78,12 +79,13 @@ onMounted(async () => {
   }
 });
 watch(() => props.active, async active => { if (active) { await nextTick(); if (!disposed) { fitTerminal(); terminal?.focus(); } } });
+watch(currentTheme, (theme) => { if (terminal && !disposed) terminal.options.theme = theme; });
 onBeforeUnmount(() => {
   disposed = true; ready = false; cancelAnimationFrame(frame); observer?.disconnect(); unlisten?.(); terminal?.dispose();
   if (openStarted) closeSession();
 });
 </script>
 
-<template><div ref="container" class="milierx-terminal h-full min-h-0 w-full overflow-hidden bg-[#101318] p-3" /></template>
+<template><div ref="container" class="milierx-terminal h-full min-h-0 w-full overflow-hidden p-3" :style="{ backgroundColor: currentTheme().background }" /></template>
 
 <style scoped>.milierx-terminal :deep(.xterm) { height: 100%; }.milierx-terminal :deep(.xterm-viewport) { scrollbar-width: thin; }</style>
