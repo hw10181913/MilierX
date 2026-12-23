@@ -1,6 +1,12 @@
 {
-  "updatedAt": "2026-12-22T11:40:24Z",
+  "updatedAt": "2026-12-22T13:28:15Z",
   "releases": [
+    {
+      "tag": "v0.1.8",
+      "name": "MilierX 0.1.8",
+      "date": "2026-12-22T13:28:15Z",
+      "markdown": "MilierX 0.1.8 为 Windows x64 的「主机与终端」新增 RDP、Telnet 和 VNC。\n\n- RDP 使用 Windows 自带的远程桌面，在客户端窗口登录。\n- Telnet 在应用内打开 UTF-8 终端，支持窗口尺寸协商、断开和重连。Telnet 使用明文传输，仅适用于可信网络。\n- VNC 调用安装在 Windows 默认目录的 TigerVNC Viewer 或 TightVNC Viewer，在客户端窗口登录。\n- 主机列表支持按协议搜索，旧有主机配置继续按 SSH 读取。\n\n提供 Windows x64 安装包、便携版、更新签名及 SHA-256 清单。此次使用生产前端和 Rust 调试构建配置。"
+    },
     {
       "tag": "v0.1.7",
       "name": "MilierX 0.1.7",

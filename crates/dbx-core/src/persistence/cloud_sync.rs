@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
+mod nextcloud;
 mod s3;
 mod snapshot_file;
 
@@ -19,6 +20,7 @@ pub use s3::{
     forget_s3_secret, resolve_s3_secret, s3_saved_secret_status, save_s3_secret, S3Client, S3Config, S3SecretStatus,
     S3SyncSummary,
 };
+pub use nextcloud::{NextcloudAccount, NextcloudClient, NextcloudSnapshot, NextcloudSnapshotInfo};
 
 use crate::ai::AiConfigItem;
 use crate::connection_secrets::{

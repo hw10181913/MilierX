@@ -57,7 +57,7 @@ export interface SettingsSearchEntry {
 }
 
 export interface SettingsSearchRoute {
-  syncMethodTab?: "webdav" | "s3" | "snippet" | "local";
+  syncMethodTab?: "nextcloud" | "webdav" | "s3" | "snippet" | "local";
   mcpManagementTab?: "access" | "permissions" | "capabilities";
   mcpTransportTab?: "stdio" | "http";
   mcpCapabilityTarget?: McpCapabilityNavigationTarget;
@@ -718,6 +718,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     targetId: "snippet-trigger-key",
     keywordKeys: ["settings.snippetTriggerKeyTab", "settings.snippetTriggerKeySpace", "settings.snippetTriggerKeyBoth"],
   },
+  { id: "sync-nextcloud", category: "sync", title: "Nextcloud", targetId: "sync-nextcloud", route: { syncMethodTab: "nextcloud" }, visible: desktopOnly },
   { id: "sync-webdav", category: "sync", titleKey: "settings.syncWebDavTitle", descriptionKey: "settings.syncWebDavDescription", targetId: "sync-webdav", route: { syncMethodTab: "webdav" } },
   { id: "sync-webdav-endpoint", category: "sync", titleKey: "settings.syncEndpoint", targetId: "sync-webdav", route: { syncMethodTab: "webdav" } },
   { id: "sync-webdav-username", category: "sync", titleKey: "settings.syncUsername", targetId: "sync-webdav", route: { syncMethodTab: "webdav" } },

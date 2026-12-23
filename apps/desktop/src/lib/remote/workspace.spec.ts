@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { addHostGroup, base64ToBytes, bytesToBase64, DEFAULT_HOST_GROUP, deleteHostGroup, readHostGroups, readHostProfiles, remoteJoin, remoteParent, renameHostGroup, sanitizeProfile, saveHostProfiles, saveHostWorkspace } from "./workspace";
+import { addHostGroup, base64ToBytes, bytesToBase64, DEFAULT_HOST_GROUP, deleteHostGroup, hostWorkspaceForSync, readHostGroups, readHostProfiles, remoteJoin, remoteParent, renameHostGroup, restoreSyncedHostWorkspace, sanitizeProfile, saveHostProfiles, saveHostWorkspace } from "./workspace";
 
 const key = "milierx.host-profiles.v1";
 const profile = { id: "host-one", host: "dev.example.test", name: "开发机", group: "开发", port: 22, username: "tester", authMethod: "password" as const, keyPath: "" };
@@ -10,6 +10,25 @@ beforeEach(() => {
 });
 
 describe("MilierX host metadata storage", () => {
+  it("syncs host metadata and preserves device key paths only for the same local SSH identity", () => {
+    const local = { ...profile, authMethod: "key" as const, keyPath: "C:/keys/local" };
+    saveHostProfiles([local, { ...local, id: "other-local", port: 2222 }]);
+    expect(hostWorkspaceForSync().profiles.every((host) => host.keyPath === "")).toBe(true);
+    restoreSyncedHostWorkspace({
+      profiles: [
+        { ...local, name: "已改名", keyPath: "remote-key" },
+        { ...local, id: "new-cloud", keyPath: "remote-key" },
+      ],
+      groups: [{ name: "云端分组", collapsed: true }],
+    });
+    expect(readHostProfiles()).toEqual([
+      { ...local, name: "已改名" },
+      { ...local, id: "other-local", port: 2222 },
+      { ...local, id: "new-cloud", keyPath: "" },
+    ]);
+    expect(readHostGroups()).toContainEqual({ name: "云端分组", collapsed: true });
+  });
+
   it("writes only connection metadata even when the form contains secrets or nested credentials", () => {
     const form = { ...profile, password: "do-not-store", passphrase: "private-key-secret", token: "secret-token", connection_secrets: { password: "nested-secret" }, profile: { password: "another-secret" } };
     saveHostProfiles([form]);

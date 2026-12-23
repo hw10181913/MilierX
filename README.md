@@ -2,7 +2,7 @@
 
 MilierX 是数据库、SSH 终端、本地终端与 SFTP 文件管理工作台，以 dbx 源码为基础整合远程运维流程。
 
-- 版本 0.1.8（Windows x64）
+- 版本 0.1.9（Windows x64）
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
@@ -34,6 +34,14 @@ pnpm build:milierx
 应用名 MilierX，标识 `com.milier.milierx`。桌面数据位于独立应用目录；可通过 `MILIERX_DATA_DIR` 指定自定义目录。便携模式标记为 `portable.milierx`。
 
 主机档案保存地址、用户名、分组、认证方式与密钥路径。Windows 桌面版可选择将 SSH 密码和私钥口令保存在系统凭据管理器中，并在主机配置里移除或替换。首次 SSH 连接使用主机指纹确认。
+
+## Nextcloud 账号同步
+
+在桌面端打开「设置 → 同步 → Nextcloud」，填写 Nextcloud 的 HTTPS 站点地址和用户 ID。站点部署在子目录时保留该目录。到 Nextcloud 的「个人设置 → 安全」创建应用密码，回到 MilierX 验证并绑定。每台设备可使用独立的应用密码。
+
+首次使用时，从主设备上传配置。其他设备绑定同一个 Nextcloud 账号后，选择「查看云端快照」并确认恢复。快照保存在该账号的 `MilierX/sync/snapshot.json`。恢复会应用云端的数据库连接、SQL 库和设置，并按标识合并主机和分组。如果另一台设备已更新快照，本机上传会停止，直到先恢复最新快照。
+
+应用密码加密保存在本机。Nextcloud 快照包含用于连接的地址等配置，登录凭据、SSH 私钥路径和业务数据留在本机。需要私钥的主机在另一台设备上连接前，请重新指定该设备的私钥路径。
 
 ## 在线升级
 

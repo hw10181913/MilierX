@@ -30,11 +30,11 @@ export const DEFAULT_WEB_DAV_REMOTE_PATH = "DBX/sync/snapshot.json";
 export const DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES = 30;
 export const MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES = 365 * 24 * 60;
 
-export type SyncMethod = "webdav" | "s3" | "snippet" | "local";
+export type SyncMethod = "nextcloud" | "webdav" | "s3" | "snippet" | "local";
 
 export function readSyncMethod(): SyncMethod {
   const value = safeLocalStorageGet(SYNC_METHOD_STORAGE_KEY);
-  return value === "s3" || value === "snippet" || value === "local" ? value : "webdav";
+  return value === "nextcloud" || value === "s3" || value === "snippet" || value === "local" ? value : "webdav";
 }
 
 export function writeSyncMethod(value: SyncMethod) {

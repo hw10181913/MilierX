@@ -167,6 +167,7 @@ import DataGridTypeColorSchemeDialog from "@/components/grid/DataGridTypeColorSc
 import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, type DataGridTypeColorScheme } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import TunnelProfileManager from "@/components/connection/TunnelProfileManager.vue";
 import CloudSyncSelectionDialog from "@/components/editor/CloudSyncSelectionDialog.vue";
+import NextcloudSyncPanel from "@/components/editor/NextcloudSyncPanel.vue";
 import DangerConfirmDialog from "./DangerConfirmDialog.vue";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useTheme } from "@/composables/useTheme";
@@ -6001,7 +6002,8 @@ const localBackupError = ref(false);
 const localBackupPath = ref("");
 const localBackupDirectoryStorageKey = "dbx-local-backup-directory";
 const localBackupDirectory = ref(localStorage.getItem(localBackupDirectoryStorageKey) || "");
-const syncMethodTab = ref<SyncMethod>(readSyncMethod());
+const savedSyncMethod = readSyncMethod();
+const syncMethodTab = ref<SyncMethod>(isWeb && savedSyncMethod === "nextcloud" ? "webdav" : savedSyncMethod);
 const syncSelectionOpen = ref(false);
 const syncSelectionMode = ref<"upload" | "restore">("upload");
 const syncSelectionCatalog = ref<SyncSnapshotCatalog | null>(null);
@@ -6734,7 +6736,17 @@ async function applySyncedDesktopSettings(settings: DesktopSettings) {
   if (settings.app_theme_mode) setThemeMode(settings.app_theme_mode, { persist: false });
 }
 
+async function refreshRestoredSettings(result: { editorSettings?: unknown; desktopSettings: DesktopSettings }) {
+  if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+  await applySyncedDesktopSettings(result.desktopSettings);
+  await connectionStore.initFromDisk();
+  await savedSqlStore.reloadFromStorage();
+  await tunnelProfileStore.refresh();
+  await settingsStore.reloadAiConfigs();
+}
+
 async function confirmSyncSelection(selection: SyncSelection) {
+  if (syncMethodTab.value === "nextcloud") return;
   if (syncMethodTab.value === "local") {
     await nextTick();
     await runLocalBackupAction(syncSelectionMode.value === "upload" ? "export" : "import", async () => {
@@ -6847,12 +6859,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
   await runWebDavAction("download", async () => {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
-    if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
-    await applySyncedDesktopSettings(result.desktopSettings);
-    await connectionStore.initFromDisk();
-    await savedSqlStore.reloadFromStorage();
-    await tunnelProfileStore.refresh();
-    await settingsStore.reloadAiConfigs();
+    await refreshRestoredSettings(result);
     recordWebDavSyncSuccess(config);
     const message = t("settings.syncDownloadSuccess", { bytes: result.summary.bytes, path: result.summary.remotePath });
     if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) return `${message} ${t("settings.syncSecretsSkipped")}`;
@@ -12754,12 +12761,17 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-5']">
+                  <TabsTrigger v-if="!isWeb" value="nextcloud">Nextcloud</TabsTrigger>
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
                   <TabsTrigger value="s3">S3</TabsTrigger>
                   <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
                   <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
+
+                <TabsContent v-if="!isWeb" value="nextcloud" data-settings-search-id="sync-nextcloud" :class="['mt-5', settingsSearchTargetClass('sync-nextcloud')]">
+                  <NextcloudSyncPanel :editor-settings="settingsStore.editorSettings" :apply-settings="refreshRestoredSettings" />
+                </TabsContent>
 
                 <TabsContent value="webdav" data-settings-search-id="sync-webdav" :class="['mt-5 space-y-5', settingsSearchTargetClass('sync-webdav')]">
                   <div class="space-y-1">
@@ -13189,7 +13201,7 @@ LIMIT 100;</pre>
                 </TabsContent>
               </Tabs>
 
-              <div v-if="syncMethodTab !== 'local'" class="settings-item mt-5 space-y-3 rounded-md border bg-muted/20 px-3 py-3">
+              <div v-if="syncMethodTab !== 'local' && syncMethodTab !== 'nextcloud'" class="settings-item mt-5 space-y-3 rounded-md border bg-muted/20 px-3 py-3">
                 <div class="flex items-center justify-between gap-4">
                   <div class="space-y-1">
                     <Label for="sync-secrets">{{ t("settings.syncSecrets") }}</Label>

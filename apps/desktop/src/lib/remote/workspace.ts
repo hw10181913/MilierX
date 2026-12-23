@@ -65,6 +65,7 @@ export interface TransferEvent {
 }
 const PROFILE_KEY = "milierx.host-profiles.v1";
 const WORKSPACE_KEY = "milierx.host-workspace.v2";
+export const HOST_WORKSPACE_RESTORED = "milierx:host-workspace-restored";
 function profileText(value: unknown, fallback = ""): string {
   return typeof value === "string" && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() || fallback : fallback;
 }
@@ -159,6 +160,34 @@ export function saveHostWorkspace(workspace: HostWorkspace): void {
   // One write commits hosts and group changes together. A quota/security
   // failure cannot leave a renamed group and its hosts in different states.
   localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ version: 2, profiles, groups }));
+}
+
+export function hostWorkspaceForSync(): HostWorkspace {
+  const profiles = readHostProfiles().map((profile) => ({ ...profile, keyPath: "" }));
+  return { profiles, groups: readHostGroups(profiles) };
+}
+
+export function restoreSyncedHostWorkspace(value: HostWorkspace) {
+  const local = readHostProfiles();
+  const profiles = new Map(local.map((host) => [host.id, host]));
+  for (const raw of value.profiles.slice(0, 1000)) {
+    try {
+      const host = sanitizeProfile(raw);
+      const existing = profiles.get(host.id);
+      if (existing && existing.host === host.host && existing.port === host.port && existing.username === host.username
+          && existing.authMethod === host.authMethod && existing.protocol === host.protocol) {
+        host.keyPath = existing.keyPath;
+      } else {
+        host.keyPath = "";
+      }
+      profiles.set(host.id, host);
+    } catch {
+      // Ignore a malformed remote host without dropping existing entries.
+    }
+  }
+  const knownGroups = readHostGroups(local);
+  saveHostWorkspace({ profiles: [...profiles.values()].slice(0, 1000), groups: [...knownGroups, ...value.groups] });
+  window.dispatchEvent(new Event(HOST_WORKSPACE_RESTORED));
 }
 export function addHostGroup(workspace: HostWorkspace, value: string): HostWorkspace {
   const name = hostGroupName(value);

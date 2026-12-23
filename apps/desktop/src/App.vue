@@ -1640,6 +1640,10 @@ async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) 
 
 async function openImmediateSync() {
   const syncMethod = readSyncMethod();
+  if (syncMethod === "nextcloud" && isTauriRuntime()) {
+    openSettings("sync");
+    return;
+  }
   if (syncMethod === "snippet" || syncMethod === "local") {
     openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
     return;

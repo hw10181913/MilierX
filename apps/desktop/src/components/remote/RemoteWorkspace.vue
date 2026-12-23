@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onBeforeUnmount, watch } from "vue";
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Activity, Terminal, Server, Plus, Search, X, Pencil, Trash2, FileUp, Monitor, ChevronDown, PanelRightClose, PanelRightOpen, RotateCw, FolderPlus, Bot, PlugZap } from "@lucide/vue";
@@ -7,7 +7,7 @@ import TerminalPane from "./TerminalPane.vue";
 import SftpPane from "./SftpPane.vue";
 import HostMonitorPane from "./HostMonitorPane.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
-import { addHostGroup, credentialScope, deleteHostGroup, DEFAULT_HOST_GROUP, hostAuthMethod, hostProtocols, normalizeHostGroups, readHostGroups, readHostProfiles, renameHostGroup, sanitizeProfile, saveHostWorkspace, remoteInvoke, usesKey, usesPassword, type CredentialStatus, type HostProfile, type HostProtocol, type HostWorkspace, type TerminalKind } from "@/lib/remote/workspace";
+import { addHostGroup, credentialScope, deleteHostGroup, DEFAULT_HOST_GROUP, HOST_WORKSPACE_RESTORED, hostAuthMethod, hostProtocols, normalizeHostGroups, readHostGroups, readHostProfiles, renameHostGroup, sanitizeProfile, saveHostWorkspace, remoteInvoke, usesKey, usesPassword, type CredentialStatus, type HostProfile, type HostProtocol, type HostWorkspace, type TerminalKind } from "@/lib/remote/workspace";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isWindows } from "@/lib/backend/platform";
 import type { SshTunnelConfig } from "@/types/database";
@@ -374,7 +374,13 @@ async function pickKey() {
     formError.value = String(e);
   }
 }
+function reloadSyncedHosts() {
+  profiles.value = readHostProfiles();
+  hostGroups.value = readHostGroups(profiles.value);
+}
+onMounted(() => window.addEventListener(HOST_WORKSPACE_RESTORED, reloadSyncedHosts));
 onBeforeUnmount(() => {
+  window.removeEventListener(HOST_WORKSPACE_RESTORED, reloadSyncedHosts);
   for (const tab of tabs.value) remoteInvoke("terminal_close", { sessionId: tab.id }).catch(() => {});
 });
 defineExpose({
