@@ -27,13 +27,10 @@ import AppDialogs from "@/components/layout/AppDialogs.vue";
 import McpSqlApprovalDialog from "@/components/mcp/McpSqlApprovalDialog.vue";
 import DetachedTabHeader from "@/components/layout/DetachedTabHeader.vue";
 import WelcomeScreen from "@/components/layout/WelcomeScreen.vue";
-import RemoteWorkspace from "@/components/remote/RemoteWorkspace.vue";
-import RemoteAiAssistant from "@/components/remote/RemoteAiAssistant.vue";
-import RemoteMcpPanel from "@/components/remote/RemoteMcpPanel.vue";
-import type { RemoteSessionContext } from "@/lib/remote/context";
-const remoteWorkspaceRef = ref<InstanceType<typeof RemoteWorkspace> | null>(null);
-const remoteContext = ref<RemoteSessionContext | null>(null);
-const showRemoteMcp = ref(false);
+import TerminalWorkbench from "@/components/remote/TerminalWorkbench.vue";
+const terminalWorkbenchRef = ref<InstanceType<typeof TerminalWorkbench> | null>(null);
+const terminalSettings = ref<{ tab: string; requestId: number } | null>(null);
+let terminalSettingsRequestId = 0;
 import AutomaticDriverInstallDialog from "@/components/connection/AutomaticDriverInstallDialog.vue";
 import { ensureAutomaticJdbcRuntime } from "@/lib/database/automaticJdbcRuntime";
 import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
@@ -596,6 +593,7 @@ const mcpHistoryRequest = ref<McpCallHistoryRequest | null>(null);
 function openMcpCallHistory(event?: Event) {
   // Keep the request across the async component's first load; nextTick alone
   // does not wait for QueryHistory to mount and receive an event.
+  milierxSurface.value = "database";
   mcpHistoryRequest.value = { resource: event instanceof CustomEvent ? event.detail : undefined };
   openRightSidebarPanel("history");
 }
@@ -689,7 +687,7 @@ const narrowWebLayout = ref(narrowWebViewport?.matches ?? false);
 const wideSidebarOpen = ref(safeLocalStorageGet("dbx-sidebar-open") !== "false");
 const narrowSidebarOpen = ref(false);
 const sidebarOpen = computed(() => (narrowWebLayout.value ? narrowSidebarOpen.value : wideSidebarOpen.value));
-const showWebSidebarOverlay = computed(() => narrowWebLayout.value && narrowSidebarOpen.value && !isZenMode.value);
+const showWebSidebarOverlay = computed(() => milierxSurface.value === "database" && narrowWebLayout.value && narrowSidebarOpen.value && !isZenMode.value);
 
 function updateNarrowWebLayout(event: MediaQueryListEvent) {
   narrowWebLayout.value = event.matches;
@@ -1623,6 +1621,15 @@ function openSettings(initialTab = "appearance", initialSection?: string) {
   activateSettingsPage();
 }
 
+function openTerminalSettings(tab = "appearance") {
+  terminalSettings.value = { tab, requestId: ++terminalSettingsRequestId };
+}
+
+function openToolbarSettings() {
+  if (milierxSurface.value === "remote") openTerminalSettings();
+  else openSettings(showMcpSettingsUpdateBadge.value ? "mcp" : "appearance");
+}
+
 async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) => Promise<string>) {
   if (immediateSyncing.value) return;
   immediateSyncing.value = true;
@@ -2173,8 +2180,10 @@ watch(
         }),
       );
     }
-    if (id) activateQuerySurface();
-    else if (previousId) activateOpenSpecialPageFallback();
+    if (milierxSurface.value === "database") {
+      if (id) activateQuerySurface();
+      else if (previousId) activateOpenSpecialPageFallback();
+    }
     if (id && pluginCenterActive.value) pluginCenterActive.value = false;
     const tab = id ? queryStore.tabs.find((candidate) => candidate.id === id) : undefined;
     const selection = tab?.editorSelection;
@@ -2339,7 +2348,6 @@ function applyRightSidebarPanelState(next: RightSidebarPanelState) {
 }
 
 function setRightSidebarPanelOpen(panelId: RightSidebarPanelId, open: boolean) {
-  if (open) showRemoteMcp.value = false;
   if (open && isSpecialPageActive.value && milierxSurface.value === "database") {
     activateQuerySurface();
   }
@@ -2366,31 +2374,16 @@ function setRightSidebarPanelOpen(panelId: RightSidebarPanelId, open: boolean) {
 }
 
 function toggleRightSidebarPanel(panelId: RightSidebarPanelId) {
-  showRemoteMcp.value = false;
   setRightSidebarPanelOpen(panelId, !rightSidebarPanelRefs[panelId].value);
 }
 
-function openRemoteAi() {
-  showRemoteMcp.value = false;
-  openRightSidebarPanel("ai");
-}
-
-function openSurfaceMcp() {
-  if (milierxSurface.value === "remote") {
-    showRemoteMcp.value = !showRemoteMcp.value;
-    if (showRemoteMcp.value) {
-      for (const panelId of RIGHT_SIDEBAR_PANEL_IDS) closeRightSidebarPanel(panelId);
-    }
-  } else openSettings("mcp");
-}
-
 function toolbarNewConnection() {
-  if (milierxSurface.value === "remote") remoteWorkspaceRef.value?.newHost();
+  if (milierxSurface.value === "remote") terminalWorkbenchRef.value?.newHost();
   else showConnectionDialog.value = true;
 }
 
 function toolbarNewQuery() {
-  if (milierxSurface.value === "remote") remoteWorkspaceRef.value?.newTerminal();
+  if (milierxSurface.value === "remote") terminalWorkbenchRef.value?.newTerminal();
   else newQuery({ preferredSource: lastFocusedSidebarSurface.value ? "sidebar" : undefined });
 }
 
@@ -2562,6 +2555,7 @@ function refreshDetachedAiConfigs() {
 function handleAiRunNotify(event: Event) {
   const conversationId = (event as CustomEvent).detail?.conversationId as string | undefined;
   if (!conversationId) return;
+  milierxSurface.value = "database";
   openRightSidebarPanel("ai");
   invokeWhenAiReady((handle) => handle.selectConversationById(conversationId));
 }
@@ -4281,7 +4275,7 @@ function aiTargetTabSql(tabId: string): string {
  * produce an extra notice; it never hides one.
  */
 function workspaceRendered(): boolean {
-  return !isAiPanelMaximized.value && !isHistoryPanelMaximized.value && !isSpecialPageActive.value;
+  return milierxSurface.value === "database" && !isAiPanelMaximized.value && !isHistoryPanelMaximized.value && !isSpecialPageActive.value;
 }
 
 /**
@@ -4964,6 +4958,7 @@ function canCaptureModifierDoubleTapSearch(e: KeyboardEvent): boolean {
 }
 
 function handleKeyup(e: KeyboardEvent) {
+  if (milierxSurface.value === "remote") return;
   const shortcut = canCaptureModifierDoubleTapSearch(e) ? modifierDoubleTapSearch.handleKeyup(e) : null;
   const shortcuts = settingsStore.editorSettings.shortcuts;
   const quickOpenMatched = !!shortcut && matchesModifierDoubleTapShortcut(shortcut, shortcuts.quickOpen);
@@ -5147,6 +5142,10 @@ async function closeActiveSurface() {
   // an open modal dialog. While a dialog owns the window the keystroke dismisses that
   // dialog instead, exactly like Esc, so the shortcut never goes dead on the user.
   if (dismissOpenModalSurface()) return;
+  if (milierxSurface.value === "remote") {
+    await terminalWorkbenchRef.value?.closeActiveSession();
+    return;
+  }
   if (showSettingsPage.value) {
     closeSettingsPage();
   } else if (showPluginCenter.value) {
@@ -5164,6 +5163,7 @@ async function closeActiveSurface() {
 // App-scoped `:dbx` actions. Editor-scoped ones are handled (and stopped) in
 // QueryEditor before the event bubbles up to window.
 function handleVimDbxAppAction(event: Event) {
+  if (milierxSurface.value === "remote") return;
   const { action } = (event as DbxVimActionEvent).detail;
   switch (action) {
     case "newQuery":
@@ -5191,6 +5191,10 @@ function handleVimDbxAppAction(event: Event) {
 }
 
 async function handleKeydown(e: KeyboardEvent) {
+  if (isQuitPrepared.value) {
+    e.preventDefault();
+    return;
+  }
   if (milierxSurface.value === "remote") {
     if (e.defaultPrevented || e.isComposing) return;
     const target = e.target instanceof Element ? e.target : null;
@@ -5198,18 +5202,23 @@ async function handleKeydown(e: KeyboardEvent) {
     const remoteShortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
     if (isOpenSettingsShortcut(e, remoteShortcuts)) {
       e.preventDefault();
-      openSettings();
+      openTerminalSettings();
     } else if (isToggleAiPanelShortcut(e, remoteShortcuts)) {
       e.preventDefault();
-      toggleRightSidebarPanel("ai");
+      terminalWorkbenchRef.value?.toggleAi();
     } else if (isNewQueryShortcut(e, remoteShortcuts)) {
       e.preventDefault();
-      remoteWorkspaceRef.value?.newTerminal();
+      terminalWorkbenchRef.value?.newTerminal();
+    } else if (isFocusSearchShortcut(e, remoteShortcuts)) {
+      e.preventDefault();
+      terminalWorkbenchRef.value?.focusSearch();
+    } else if (isCloseTabShortcut(e, remoteShortcuts)) {
+      e.preventDefault();
+      await closeActiveSurface();
+    } else if (isCloseWindowShortcut(e, remoteShortcuts) && isDesktop) {
+      e.preventDefault();
+      void api.requestAppClose();
     }
-    return;
-  }
-  if (isQuitPrepared.value) {
-    e.preventDefault();
     return;
   }
   if (e.defaultPrevented) return;
@@ -5973,6 +5982,13 @@ watch(
     if (open) milierxSurface.value = "database";
   },
 );
+watch(milierxSurface, (surface) => {
+  if (surface === "database") terminalSettings.value = null;
+  else {
+    modifierDoubleTapSearch.reset();
+    tabSwitcherKeyboard.reset();
+  }
+});
 </script>
 
 <template>
@@ -6004,7 +6020,7 @@ watch(
           :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
           :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
           :show-sidebar-expand="!sidebarOpen && !isZenMode"
-          :show-ai-panel="showAiPanel"
+          :show-ai-panel="milierxSurface === 'database' && showAiPanel"
           :active-ai-run-count="activeAiRunCount"
           :awaiting-ai-run-count="awaitingAiRunCount"
           :show-history="showHistory"
@@ -6014,16 +6030,16 @@ watch(
           :show-sql-file-panel="sqlFilesDockOpen"
           :show-driver-store="showDriverStore"
           :show-plugin-center="showPluginCenter"
-          :show-settings-page="showSettingsPage"
+          :show-settings-page="milierxSurface === 'remote' ? !!terminalSettings : showSettingsPage"
           :checking-updates="checkingAllUpdates"
-          :has-update-available="toolbarHasUpdateAvailable"
+          :has-update-available="milierxSurface === 'remote' ? hasUpdateAvailable : toolbarHasUpdateAvailable"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
           :update-version="updateInfo?.latest_version"
           :update-ready-to-install="updateDownloaded"
           :update-ready="updateReady"
           :agent-driver-update-count="showDriverStoreUpdateBadge"
-          :has-mcp-update-available="showMcpSettingsUpdateBadge"
+          :has-mcp-update-available="milierxSurface === 'database' && showMcpSettingsUpdateBadge"
           :has-connections="connectionStore.connections.length > 0"
           :can-new-query="milierxSurface === 'remote' ? isDesktop : canCreateNewQuery"
           :has-sql-file-connections="hasSqlFileConnections"
@@ -6039,7 +6055,7 @@ watch(
           @toggle-sql-file-panel="toggleSqlFilesPanel"
           @open-bookmarks="openBookmarksPanel"
           @open-github="openGitHub"
-          @open-settings="openSettings(showMcpSettingsUpdateBadge ? 'mcp' : 'appearance')"
+          @open-settings="openToolbarSettings"
           @open-driver-store="openDriverStorePage"
           @open-plugin-center="openPluginCenterPage()"
           @check-updates="handleToolbarUpdateClick"
@@ -6050,32 +6066,31 @@ watch(
           @open-schema-diff="dialogs.showSchemaDiffDialog.value = true"
           @open-data-compare="dialogs.showDataCompareDialog.value = true"
           @open-backups="openSettings('backups')"
-          @open-mcp-settings="openSurfaceMcp"
+          @open-mcp-settings="openSettings('mcp')"
           @focus-workspace-window="tabWindowTransfer.focusWorkspaceWindow"
           @refresh-workspace-windows="tabWindowTransfer.refreshOtherTabWindows"
           @consolidate-workspace-windows="tabWindowTransfer.consolidateWorkspaceWindows"
           @rename-workspace-window="tabWindowTransfer.renameWorkspaceWindow"
           @logout="handleWebLogout"
+        >
+          <template #workspace-navigation>
+            <nav aria-label="主菜单" class="flex h-full shrink-0 items-stretch gap-1 whitespace-nowrap">
+              <button type="button" aria-controls="database-workbench" :aria-current="milierxSurface === 'database' ? 'page' : undefined" class="border-b-2 border-transparent px-2.5 pt-0.5 text-sm font-medium text-muted-foreground outline-offset-[-2px] transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary aria-[current=page]:border-primary aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground max-[520px]:px-1.5 max-[520px]:text-xs" @click="milierxSurface = 'database'">数据库工作台</button>
+              <button type="button" aria-controls="terminal-workbench" :aria-current="milierxSurface === 'remote' ? 'page' : undefined" class="border-b-2 border-transparent px-2.5 pt-0.5 text-sm font-medium text-muted-foreground outline-offset-[-2px] transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary aria-[current=page]:border-primary aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground max-[520px]:px-1.5 max-[520px]:text-xs" @click="milierxSurface = 'remote'">终端工作台</button>
+            </nav>
+          </template>
+        </AppToolbar>
+
+        <TerminalWorkbench
+          v-if="!isDetachedWindowContext"
+          ref="terminalWorkbenchRef"
+          id="terminal-workbench"
+          v-show="milierxSurface === 'remote'"
+          :active="milierxSurface === 'remote' && !terminalSettings"
+          @settings="openTerminalSettings"
         />
 
-        <nav v-if="!isDetachedWindowContext" aria-label="工作台切换" class="flex h-10 shrink-0 items-center gap-1 border-b bg-muted/10 px-4">
-          <button type="button" class="rounded-md px-4 py-1.5 text-xs font-medium transition-colors" :class="milierxSurface === 'database' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'" @click="milierxSurface = 'database'">数据库工作台</button>
-          <button type="button" class="rounded-md px-4 py-1.5 text-xs font-medium transition-colors" :class="milierxSurface === 'remote' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'" @click="milierxSurface = 'remote'">终端工作台</button>
-          <span class="ml-auto text-[10px] tracking-wide text-muted-foreground">MilierX · 数据库 / SSH / SFTP</span>
-        </nav>
-        <div data-workspace-layout class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
-          <RemoteWorkspace
-            v-if="!isDetachedWindowContext"
-            ref="remoteWorkspaceRef"
-            v-show="milierxSurface === 'remote'"
-            :active="milierxSurface === 'remote'"
-            class="min-h-0 min-w-0 flex-1"
-            @database="milierxSurface = 'database'"
-            @context="remoteContext = $event"
-            @ai="openRemoteAi"
-            @mcp="openSurfaceMcp"
-          />
-          <RemoteMcpPanel v-if="!isDetachedWindowContext && showRemoteMcp" v-show="milierxSurface === 'remote'" :context="remoteContext" :active="milierxSurface === 'remote'" class="w-[360px] max-w-[45vw] shrink-0" @close="showRemoteMcp = false" @settings="openSettings('mcp')" />
+        <div id="database-workbench" data-workspace-layout v-show="milierxSurface === 'database' || isDetachedWindowContext" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
           <SidebarReveal
@@ -6114,7 +6129,7 @@ watch(
           <div
             data-editor-content
             :inert="showWebSidebarOverlay"
-            v-show="(milierxSurface === 'database' || isDetachedWindowContext) && (isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode)"
+            v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
             :class="isDetachedWindowContext ? 'flex-1 min-w-0 overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-0 overflow-hidden' : 'flex-1 min-w-0 overflow-hidden dbx-panel bg-background'"
             @mousedown="rememberEditorContentSurface"
             @focusin="rememberEditorContentSurface"
@@ -6424,13 +6439,11 @@ watch(
 
           <div
             v-if="showAiPanel"
-            v-show="milierxSurface === 'remote' || (!isSpecialPageActive && !isHistoryPanelMaximized && !isZenMode)"
+            v-show="!isSpecialPageActive && !isHistoryPanelMaximized && !isZenMode"
             :class="[isClassicLayout ? 'h-full relative z-30 isolate bg-background' : 'h-full relative z-30 isolate dbx-panel bg-background', isAiPanelMaximized ? 'min-w-0 flex-1' : 'min-w-[240px] max-w-full']"
             :style="isAiPanelMaximized ? {} : { width: aiPanelWidth + 'px' }"
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('ai')">
-              <RemoteAiAssistant v-if="aiPanelReady" v-show="milierxSurface === 'remote'" :context="remoteContext" :active="milierxSurface === 'remote' && showAiPanel" @close="closeRightSidebarPanel('ai')" @settings="openAiSettings" @mcp="openSurfaceMcp" />
-              <div v-show="milierxSurface === 'database' || isDetachedWindowContext" class="h-full min-h-0">
               <AiAssistant
                 v-if="aiPanelReady"
                 ref="aiAssistantRef"
@@ -6449,14 +6462,13 @@ watch(
                 @open-settings="openAiSettings"
                 @close="closeRightSidebarPanel('ai')"
               />
-              </div>
             </div>
             <div v-if="!isAiPanelMaximized" class="panel-resize-handle panel-resize-handle--left" @pointerdown="startAiPanelResize" />
           </div>
 
           <div
             v-if="!isDetachedWindowContext && showHistory"
-            v-show="milierxSurface === 'remote' || (!isSpecialPageActive && !isAiPanelMaximized && !isZenMode)"
+            v-show="!isSpecialPageActive && !isAiPanelMaximized && !isZenMode"
             :class="[isClassicLayout ? 'h-full relative z-30 isolate bg-background' : 'h-full relative z-30 isolate dbx-panel bg-background', isHistoryPanelMaximized ? 'min-w-0 flex-1' : 'min-w-[240px] max-w-full']"
             :style="isHistoryPanelMaximized ? {} : { width: historyWidth + 'px', maxWidth: 'calc(100% - 240px)' }"
           >
@@ -6480,7 +6492,7 @@ watch(
 
           <div
             v-if="!isDetachedWindowContext && showSqlLibraryPanel"
-            v-show="milierxSurface === 'remote' || (!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode)"
+            v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
             :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlLibraryWidth + 'px' }"
           >
@@ -6494,7 +6506,7 @@ watch(
 
           <div
             v-if="!isDetachedWindowContext"
-            v-show="milierxSurface === 'database' && showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
+            v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
             :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >
@@ -6506,6 +6518,32 @@ watch(
           </Teleport>
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('right-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
         </div>
+
+        <EditorSettingsPage
+          v-if="terminalSettings && milierxSurface === 'remote'"
+          variant="dialog"
+          :open="true"
+          :initial-tab="terminalSettings.tab"
+          :navigation-request-id="terminalSettings.requestId"
+          :app-version="appVersion"
+          :checking-updates="checkingAllUpdates"
+          :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
+          :app-update-available="hasUpdateAvailable"
+          :app-update-version="updateInfo?.latest_version"
+          :driver-update-count="toolbarDriverUpdateCount"
+          :jdbc-update-available="toolbarJdbcUpdateAvailable"
+          :mcp-update-available="toolbarMcpUpdateAvailable"
+          :plugin-update-count="componentUpdates.pluginUpdateCount.value"
+          @update:open="!$event && (terminalSettings = null)"
+          @check-updates="checkAllUpdates"
+          @update-all="updateAllAvailable"
+          @open-update-center="handleToolbarUpdateClick"
+          @open-driver-store="(target) => { terminalSettings = null; openDriverStorePage(target); }"
+          @open-plugin-center="terminalSettings = null; openPluginCenterPage()"
+          @open-cc-switch-plugin-center="terminalSettings = null; openPluginCenterPage({ pluginId: 'cc-switch' })"
+          @open-mcp-settings="openTerminalSettings('mcp')"
+          @logout="handleWebLogout"
+        />
 
         <Dialog
           :open="showResultChangesDialog"

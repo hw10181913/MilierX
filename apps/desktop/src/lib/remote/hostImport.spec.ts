@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { maxImportBytes, newHostImports, parseHostImport, readHostImportFile } from "./hostImport";
+import { maxImportBytes, parseHostImport, planHostImport, readHostImportFile } from "./hostImport";
 
 describe("terminal session imports", () => {
-  it("reads XTerminal clipboard rows and excludes credentials and scripts", () => {
+  it("keeps supported XTerminal passwords separate from profiles and excludes scripts and private keys", () => {
     const input = [
       '# XTerminal',
       'host=dev.example.test port=2222 user=operator authType=privateKey title="Dev Server" password="secret" privateKey="C:\\test\\key" initScript="ignored"',
@@ -11,7 +11,7 @@ describe("terminal session imports", () => {
       'host=bad.example.test port=0 protocol=ssh',
       'host=bad.example.test protocol=tunnel',
     ].join("\n");
-    const { profiles, skipped } = parseHostImport(input, "xterminal", "ssh", "运维");
+    const { profiles, sshPasswords, skipped } = parseHostImport(input, "xterminal", "ssh", "运维");
     expect(skipped).toBe(2);
     expect(profiles).toMatchObject([
       { host: "dev.example.test", port: 2222, username: "operator", name: "Dev Server", group: "运维", authMethod: "key", keyPath: "" },
@@ -19,6 +19,7 @@ describe("terminal session imports", () => {
       { host: "2001:db8::6", port: 2224, username: "qa", name: "IPv6" },
     ]);
     expect(JSON.stringify(profiles)).not.toMatch(/secret|initScript|privateKey|\\\\test/);
+    expect([...sshPasswords]).toEqual([[profiles[1]!.id, "secret"]]);
     expect(parseHostImport("[2001:db8::6]:2224 | qa", "xterminal", "ssh", "运维").profiles[0]?.port).toBe(2224);
   });
 
@@ -31,12 +32,29 @@ describe("terminal session imports", () => {
     ] });
     const parsed = parseHostImport(input, "xterminal", "rdp", "团队");
     expect(parsed.skipped).toBe(1);
-    expect(newHostImports([], parsed.profiles)).toMatchObject([
+    expect(planHostImport([], parsed, true).additions).toMatchObject([
       { host: "viewer.example.test", protocol: "vnc", port: 5900 },
       { host: "desktop.example.test", protocol: "rdp", port: 3391 },
     ]);
-    expect(newHostImports(parsed.profiles, parsed.profiles)).toHaveLength(0);
-    expect(newHostImports([{ ...parsed.profiles[0]!, group: "其他" }], parsed.profiles)).toHaveLength(2);
+    expect(planHostImport(parsed.profiles, parsed, true).additions).toHaveLength(0);
+    expect(planHostImport([{ ...parsed.profiles[0]!, group: "其他" }], parsed, true).additions).toHaveLength(2);
+  });
+
+  it("supplements a matching existing SSH profile and preserves quoted passwords verbatim", () => {
+    const parsed = parseHostImport([
+      'host=server.example.test user=operator authType=password password="  demo \\"pw\\"  "',
+      'host=SERVER.example.test user=operator password=duplicate',
+    ].join("\n"), "xterminal", "ssh", "团队");
+    const existing = { ...parsed.profiles[0]!, id: "existing-profile" };
+    const plan = planHostImport([existing], parsed, true);
+    expect(plan.additions).toHaveLength(0);
+    expect([...plan.passwords]).toEqual([[existing.id, { profile: existing, password: '  demo "pw"  ' }]]);
+    expect(planHostImport([existing], parsed, false).passwords.size).toBe(0);
+    expect(planHostImport([{ ...existing, authMethod: "agent" }], parsed, true).passwords.size).toBe(0);
+    const other = parseHostImport('[{"host":"server.example.test","pass":"demo","protocol":"rdp"}]', "xterminal", "ssh", "团队");
+    expect(other.sshPasswords.size).toBe(0);
+    const json = parseHostImport('[{"host":"server.example.test","pass":" demo "}]', "xterminal", "ssh", "团队");
+    expect([...json.sshPasswords.values()]).toEqual([" demo "]);
   });
 
   it("reads Xshell and BOM-encoded Windows Remote Desktop files", async () => {

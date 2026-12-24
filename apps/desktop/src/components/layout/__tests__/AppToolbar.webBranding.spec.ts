@@ -41,7 +41,7 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: { name: "TooltipContentStub", template: `<span><slot /></span>` },
 }));
 vi.mock("@/components/ui/LightDropdown.vue", () => ({
-  default: { name: "LightDropdownStub", template: `<div />` },
+  default: { name: "LightDropdownStub", props: ["items"], template: `<div :data-menu-values="items?.map(item => item.value).join(' ')" />` },
 }));
 vi.mock("@/components/layout/WindowControls.vue", () => ({
   default: { name: "WindowControlsStub", template: `<div />` },
@@ -142,6 +142,11 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     await nextTick();
     const hostAction = host.querySelector<HTMLButtonElement>('[data-toolbar-item="newConnection"]')!;
     const terminalAction = host.querySelector<HTMLButtonElement>('[data-toolbar-item="newQuery"]')!;
+    const header = host.querySelector("[data-workspace-header]");
+    const actionRow = header?.nextElementSibling;
+    expect(actionRow?.getAttribute("data-workspace-actions")).toBe("remote");
+    expect(actionRow?.contains(hostAction)).toBe(true);
+    expect(actionRow?.contains(terminalAction)).toBe(true);
     expect(hostAction.textContent).toContain("新建主机");
     expect(terminalAction.textContent).toContain("新建终端");
     hostAction.click();
@@ -152,24 +157,40 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     unmount();
   });
 
-  it.each([
-    ["ai", 'button[data-toolbar-item="ai"]', "onToggleAi"],
-    ["history", 'button[data-toolbar-item="history"]', "onToggleHistory"],
-    ["sqlLibrary", 'button[data-toolbar-item="sqlLibrary"]', "onToggleSqlLibrary"],
-    ["settings", 'button[data-toolbar-item="settings"]', "onOpenSettings"],
-    ["driverManager", 'button[data-toolbar-item="driverManager"]', "onOpenDriverStore"],
-    ["pluginCenter", '[data-toolbar-item="pluginCenter"] button', "onOpenPluginCenter"],
-  ])("keeps the %s toolbar action interactive in the remote workspace", async (_name, selector, event) => {
+  it("keeps application settings available in the terminal workbench", async () => {
     mockIsTauriRuntime = true;
-    const callback = vi.fn();
-    const { host, unmount } = mount({ workspaceMode: "remote", [event]: callback });
+    const onOpenSettings = vi.fn();
+    const { host, unmount } = mount({ workspaceMode: "remote", onOpenSettings });
     await nextTick();
-    const action = host.querySelector<HTMLButtonElement>(selector);
+    const action = host.querySelector<HTMLButtonElement>('button[data-toolbar-item="settings"]');
     expect(action).not.toBeNull();
     expect(action?.disabled).toBe(false);
     action!.click();
     await nextTick();
-    expect(callback).toHaveBeenCalledOnce();
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it("omits database tools from the terminal toolbar and its overflow with database options enabled", async () => {
+    mockIsTauriRuntime = true;
+    const settings = useSettingsStore(pinia);
+    Object.assign(settings.editorSettings.toolbarItems, {
+      dataTransfer: true, driverManager: true, pluginCenter: true, sqlFileTree: true, history: true,
+      sqlLibrary: true, ai: true, recentClosedTabs: true, openSql: true, schemaDiff: true,
+      dataCompare: true, databaseBackups: true, mcpSettings: true, immediateSync: true,
+      settings: false,
+    });
+    const { host, unmount } = mount({ workspaceMode: "remote", hasConnections: true, hasClosedTabs: true, showSidebarExpand: true });
+    await nextTick();
+    for (const key of ["dataTransfer", "driverManager", "pluginCenter", "sqlLibrary", "sqlFileTree", "history", "ai", "exportProgress", "immediateSync"]) {
+      expect(host.querySelector(`[data-toolbar-item="${key}"]`)).toBeNull();
+    }
+    expect(host.querySelector('button[aria-label="sidebar.expand"]')).toBeNull();
+    const menu = [...host.querySelectorAll<HTMLElement>("[data-menu-values]")].flatMap((item) => item.dataset.menuValues?.split(" ") ?? []);
+    expect(menu).toContain("settings");
+    for (const item of ["bookmarks", "recent-closed-tabs", "open-sql-editor-file", "transfer", "driver-store", "plugin-center", "sql-file", "schema-diff", "data-compare", "database-backups", "mcp-settings"]) {
+      expect(menu).not.toContain(item);
+    }
     unmount();
   });
 
@@ -205,8 +226,8 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     expect(logoImg?.getAttribute("alt")).toBe("MilierX");
 
     // Located at the very start of toolbar (left position)
-    const toolbar = host.querySelector(".app-toolbar");
-    expect(toolbar?.firstElementChild).toBe(brandEl);
+    const header = host.querySelector("[data-workspace-header]");
+    expect(header?.firstElementChild).toBe(brandEl);
 
     unmount();
   });
@@ -224,16 +245,9 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     expect(brandEl?.textContent).toContain("MilierX");
     expect(brandEl?.getAttribute("href")).toBeNull();
 
-    const toolbar = host.querySelector(".app-toolbar");
-    const children = Array.from(toolbar?.children ?? []);
-    const brandIndex = children.indexOf(brandEl as Element);
-
-    // Should not be the first child (it was moved from left to right)
-    expect(brandIndex).toBeGreaterThan(0);
-
-    // Toolbar settings button should be after the brand logo
-    const settingsBtn = host.querySelector('button[class*="toolbar-action-button"]');
-    expect(settingsBtn).not.toBeNull();
+    const header = host.querySelector("[data-workspace-header]");
+    expect(header?.lastElementChild).toBe(brandEl);
+    expect(header?.nextElementSibling?.querySelector('[data-toolbar-item="settings"]')).not.toBeNull();
 
     unmount();
   });

@@ -2788,6 +2788,8 @@ pub fn run() {
             commands::remote_desktop::milierx_remote_desktop_open,
             commands::remote_credentials::milierx_host_credentials_status,
             commands::remote_credentials::milierx_host_credentials_save,
+            commands::remote_credentials::milierx_host_credentials_import_password,
+            commands::remote_credentials::milierx_host_credentials_reveal_password,
             commands::remote_credentials::milierx_host_credentials_forget,
             commands::remote_workspace::milierx_terminal_write,
             commands::remote_workspace::milierx_terminal_resize,

@@ -8,18 +8,15 @@ import HostImportDialog from "./HostImportDialog.vue";
 import TerminalAppearanceDialog from "./TerminalAppearanceDialog.vue";
 import SftpPane from "./SftpPane.vue";
 import HostMonitorPane from "./HostMonitorPane.vue";
-import AppLogo from "@/components/icons/AppLogo.vue";
-import { addHostGroup, credentialScope, deleteHostGroup, DEFAULT_HOST_GROUP, HOST_WORKSPACE_RESTORED, hostAuthMethod, hostProtocols, normalizeHostGroups, readHostGroups, readHostProfiles, renameHostGroup, sanitizeProfile, saveHostWorkspace, remoteInvoke, terminalConnectionFields, usesKey, usesPassword, type CredentialStatus, type HostProfile, type HostProtocol, type HostWorkspace, type TerminalKind } from "@/lib/remote/workspace";
-import { maxHosts, newHostImports } from "@/lib/remote/hostImport";
+import { addHostGroup, credentialScope, deleteHostGroup, DEFAULT_HOST_GROUP, HOST_WORKSPACE_RESTORED, hostProtocols, normalizeHostGroups, readHostGroups, readHostProfiles, renameHostGroup, sanitizeProfile, saveHostWorkspace, remoteInvoke, terminalConnectionFields, usesKey, usesPassword, type CredentialStatus, type HostProfile, type HostProtocol, type HostWorkspace, type TerminalKind } from "@/lib/remote/workspace";
+import { maxHosts, planHostImport, type HostImportResult } from "@/lib/remote/hostImport";
 import { readTerminalAppearance } from "@/lib/remote/terminalThemes";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isWindows } from "@/lib/backend/platform";
-import type { SshTunnelConfig } from "@/types/database";
-import { useConnectionStore } from "@/stores/connectionStore";
 import type { RemoteSessionContext } from "@/lib/remote/context";
 
-const props = defineProps<{ active: boolean }>();
-const emit = defineEmits<{ database: []; ai: []; mcp: []; context: [context: RemoteSessionContext | null] }>();
+const props = defineProps<{ active: boolean; aiOpen?: boolean; mcpOpen?: boolean }>();
+const emit = defineEmits<{ ai: []; mcp: []; context: [context: RemoteSessionContext | null] }>();
 interface SessionTab {
   id: string;
   name: string;
@@ -40,7 +37,6 @@ interface SessionTab {
 const desktop = isTauriRuntime();
 const windowsDesktop = desktop && isWindows();
 const canSaveCredentials = windowsDesktop;
-const connections = useConnectionStore();
 const profiles = ref(readHostProfiles());
 const hostGroups = ref(readHostGroups(profiles.value));
 const search = ref("");
@@ -75,7 +71,11 @@ const remember = ref(false);
 const useSaved = ref(true);
 const saving = ref(false);
 const saved = ref<CredentialStatus>();
+const loadingCredentials = ref(false);
 const credentialError = ref("");
+const revealedPassword = ref<string>();
+const revealingPassword = ref(false);
+let revealRevision = 0;
 const credentialWrites = new Map<string, Promise<unknown>>();
 const needsPassword = computed(() => sshForm.value && usesPassword(form.value.authMethod));
 const needsKey = computed(() => sshForm.value && usesKey(form.value.authMethod));
@@ -94,18 +94,49 @@ watch([showForm, scopeKey, password, passphrase, useSaved, protocol], () => {
 watch(() => [showForm.value, scopeKey.value] as const, ([visible], _, onCleanup) => {
   saved.value = undefined;
   credentialError.value = "";
+  loadingCredentials.value = false;
   let current = true;
   onCleanup(() => { current = false; });
   const scope = credentialScope(form.value);
   if (!visible || !canSaveCredentials || !(needsPassword.value || needsKey.value)) return;
   const persisted = profiles.value.find((profile) => profile.id === scope.profileId);
   if (!persisted || JSON.stringify(credentialScope(persisted)) !== scopeKey.value) return;
+  loadingCredentials.value = true;
   void remoteInvoke<CredentialStatus>("host_credentials_status", { scope }).then((status) => {
     if (current) saved.value = status;
   }, () => {
     if (current) credentialError.value = "无法查询已保存的凭据，仍可输入凭据连接。";
+  }).finally(() => {
+    if (current) loadingCredentials.value = false;
   });
 });
+
+function hideSavedPassword() {
+  revealRevision++;
+  revealedPassword.value = undefined;
+  revealingPassword.value = false;
+}
+
+watch([() => props.active, showForm, scopeKey, () => saved.value?.password, password, useSaved], hideSavedPassword, { flush: "sync" });
+
+async function toggleSavedPassword() {
+  if (revealedPassword.value !== undefined) {
+    hideSavedPassword();
+    return;
+  }
+  if (!props.active || !showForm.value || !saved.value?.password || revealingPassword.value) return;
+  const revision = ++revealRevision;
+  revealingPassword.value = true;
+  credentialError.value = "";
+  try {
+    const value = await remoteInvoke<string>("host_credentials_reveal_password", { scope: credentialScope(form.value) });
+    if (revision === revealRevision) revealedPassword.value = value;
+  } catch {
+    if (revision === revealRevision) credentialError.value = "无法读取已保存的密码。";
+  } finally {
+    if (revision === revealRevision) revealingPassword.value = false;
+  }
+}
 
 function authChanged() {
   password.value = passphrase.value = "";
@@ -153,27 +184,6 @@ const groups = computed(() => {
     })
     .filter((group) => !query || group.name.toLowerCase().includes(query) || group.hosts.length > 0);
 });
-const databaseHosts = computed(() =>
-  connections.connections
-    .flatMap((c) =>
-      (c.transport_layers || [])
-        .filter((layer): layer is SshTunnelConfig & { type: "ssh" } => layer.type === "ssh" && layer.enabled !== false && Boolean(layer.host))
-        .map(
-          (layer) =>
-            ({
-              id: `db-${c.id}-${layer.id}`,
-              name: `${c.name} · SSH`,
-              group: "数据库关联主机",
-              host: layer.host,
-              port: layer.port || 22,
-              username: layer.user || "root",
-              authMethod: hostAuthMethod(layer.auth_method),
-              keyPath: layer.key_path || "",
-            }) as HostProfile,
-        ),
-    )
-    .filter((profile) => [profile.name, profile.host, profile.username, profile.group].some((value) => value.toLowerCase().includes(search.value.trim().toLowerCase()))),
-);
 function edit(profile?: HostProfile, group = DEFAULT_HOST_GROUP, title = profile ? "编辑主机" : "添加主机") {
   if (formBusy.value) return;
   if (!showForm.value && document.activeElement instanceof HTMLElement) returnFocus = document.activeElement;
@@ -207,13 +217,32 @@ function applyWorkspace(next: HostWorkspace) {
 function workspaceState(): HostWorkspace {
   return { profiles: profiles.value, groups: allGroups.value };
 }
-function importHosts(candidates: HostProfile[]) {
+async function importHosts(source: HostImportResult) {
   const current = readHostProfiles();
-  const additions = newHostImports(current, candidates);
+  const { additions, passwords } = planHostImport(current, source, canSaveCredentials);
   if (current.length + additions.length > maxHosts) throw new Error(`工作台最多可保存 ${maxHosts} 条连接。`);
-  const next = [...current, ...additions];
-  applyWorkspace({ profiles: next, groups: normalizeHostGroups(readHostGroups(current), next) });
-  workspaceStatus.value = `已导入 ${additions.length} 条连接。`;
+  if (additions.length) {
+    const next = [...current, ...additions];
+    applyWorkspace({ profiles: next, groups: normalizeHostGroups(readHostGroups(current), next) });
+  }
+  let stored = 0;
+  let kept = 0;
+  let failed = 0;
+  for (const { profile, password } of passwords.values()) {
+    await credentialWrites.get(profile.id)?.catch(() => {});
+    const write = remoteInvoke<boolean>("host_credentials_import_password", { scope: credentialScope(profile), password });
+    credentialWrites.set(profile.id, write);
+    try {
+      if (await write) stored++;
+      else kept++;
+    } catch {
+      failed++;
+    } finally {
+      if (credentialWrites.get(profile.id) === write) credentialWrites.delete(profile.id);
+    }
+  }
+  workspaceStatus.value = `已导入 ${additions.length} 条连接${stored ? `，保存了 ${stored} 个 SSH 密码` : ""}${kept ? `，保留了 ${kept} 个已有密码` : ""}。`;
+  workspaceError.value = failed ? `${failed} 个 SSH 密码保存失败。可重新导入同一批连接补充密码。` : "";
 }
 function toggleGroup(name: string) {
   try {
@@ -263,7 +292,7 @@ function formConnection() {
   return { profile, secret, phrase, previous, scope, identityChanged, useExisting };
 }
 async function testConnection() {
-  if (!desktop || formBusy.value) return;
+  if (!desktop || formBusy.value || loadingCredentials.value) return;
   testing.value = true;
   testStatus.value = formError.value = "";
   try {
@@ -280,7 +309,7 @@ async function testConnection() {
   }
 }
 async function save(connect = false) {
-  if (formBusy.value || (connect && (!desktop || (externalViewer.value && !windowsDesktop)))) return;
+  if (formBusy.value || (connect && (loadingCredentials.value || !desktop || (externalViewer.value && !windowsDesktop)))) return;
   saving.value = true;
   formError.value = "";
   try {
@@ -317,6 +346,7 @@ async function save(connect = false) {
 }
 async function forgetCredentials() {
   if (saving.value) return;
+  hideSavedPassword();
   saving.value = true;
   formError.value = "";
   try {
@@ -339,9 +369,6 @@ function connectTerminal(profile: HostProfile, secret = "", phrase = "", useSave
 }
 function promptConnect(profile: HostProfile) {
   edit(profile, profile.group, "连接主机");
-}
-function copyDatabaseHost(profile: HostProfile) {
-  edit({ ...profile, id: uuid() });
 }
 function local(shell = "powershell") {
   if (!desktop) return;
@@ -423,6 +450,7 @@ function reloadSyncedHosts() {
 }
 onMounted(() => window.addEventListener(HOST_WORKSPACE_RESTORED, reloadSyncedHosts));
 onBeforeUnmount(() => {
+  hideSavedPassword();
   window.removeEventListener(HOST_WORKSPACE_RESTORED, reloadSyncedHosts);
   for (const tab of tabs.value) remoteInvoke("terminal_close", { sessionId: tab.id }).catch(() => {});
 });
@@ -440,15 +468,15 @@ defineExpose({
 
 <template>
   <div class="remote-workspace flex h-full min-h-0 bg-background text-foreground">
-    <aside class="flex w-60 shrink-0 flex-col border-r bg-muted/15">
+    <aside aria-label="终端主机" class="flex w-60 max-w-[55%] shrink-0 flex-col border-r bg-muted/15">
       <div class="flex h-14 items-center gap-2 border-b px-3">
-        <Server class="h-4 w-4 text-primary" /><span class="text-sm font-semibold">终端工作台</span><button class="ml-auto rounded p-1.5 hover:bg-muted" title="新建分组" aria-label="新建分组" @click="openGroupAction('create')"><FolderPlus class="h-4 w-4" /></button
+        <Server class="h-4 w-4 text-primary" /><span class="text-sm font-semibold">主机</span><button class="ml-auto rounded p-1.5 hover:bg-muted" title="新建分组" aria-label="新建分组" @click="openGroupAction('create')"><FolderPlus class="h-4 w-4" /></button
         ><button class="rounded p-1.5 hover:bg-muted" title="添加主机" aria-label="添加主机" @click="edit()"><Plus class="h-4 w-4" /></button>
       </div>
       <div class="p-3">
         <div class="flex items-center gap-2 rounded-lg border bg-background px-2.5 py-2"><Search class="h-3.5 w-3.5 text-muted-foreground" /><input ref="searchInput" v-model="search" placeholder="搜索主机或分组" aria-label="搜索主机" class="w-full bg-transparent text-xs outline-none" /></div>
         <div class="mt-2 flex gap-2">
-          <HostImportDialog :groups="allGroups" :profiles="profiles" :commit="importHosts" />
+          <HostImportDialog :groups="allGroups" :profiles="profiles" :allow-passwords="canSaveCredentials" :commit="importHosts" />
           <TerminalAppearanceDialog :appearance="appearance" @saved="appearance = $event" />
         </div>
       </div>
@@ -487,12 +515,6 @@ defineExpose({
             </div>
           </div>
         </div>
-        <div v-if="databaseHosts.length" class="mb-4">
-          <p class="px-3 py-1.5 text-[10px] text-muted-foreground">数据库关联主机</p>
-          <button v-for="host in databaseHosts" :key="host.id" class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-muted" @click="copyDatabaseHost(host)">
-            <Server class="h-3.5 w-3.5 text-muted-foreground" /><span class="truncate">{{ host.name }}</span>
-          </button>
-        </div>
         <p v-if="search && !groups.length" role="status" class="px-3 py-3 text-xs text-muted-foreground">没有匹配的主机或分组。</p>
         <p v-else-if="!profiles.length" class="px-3 py-3 text-xs leading-5 text-muted-foreground">添加 SSH、RDP、Telnet 或 VNC 主机。</p>
       </div>
@@ -508,24 +530,18 @@ defineExpose({
         </div>
         <button class="mx-2 shrink-0 rounded p-1.5 text-muted-foreground hover:bg-muted" title="新建本地终端" :disabled="!desktop" @click="local()"><Plus class="h-4 w-4" /></button>
         <div class="ml-auto flex shrink-0 items-center gap-1 px-2">
-          <button type="button" class="flex items-center gap-1.5 rounded px-2 py-1 text-xs hover:bg-muted disabled:opacity-40" :title="activeTab?.kind === 'telnet' ? 'Telnet 会话不支持 AI Agent' : '终端 AI Agent'" :disabled="activeTab?.kind === 'telnet'" @click="emit('ai')"><Bot class="h-3.5 w-3.5" />AI Agent</button
-          ><button type="button" class="flex items-center gap-1.5 rounded px-2 py-1 text-xs hover:bg-muted disabled:opacity-40" :title="activeTab?.kind === 'telnet' ? 'Telnet 会话不支持 MCP' : '终端 MCP'" :disabled="activeTab?.kind === 'telnet'" @click="emit('mcp')"><PlugZap class="h-3.5 w-3.5" />MCP</button>
+          <button type="button" class="flex items-center gap-1.5 rounded px-2 py-1 text-xs hover:bg-muted aria-pressed:bg-muted disabled:opacity-40" :aria-pressed="!!aiOpen" :title="activeTab?.kind === 'telnet' ? 'Telnet 会话不支持 AI Agent' : '终端 AI Agent'" :disabled="activeTab?.kind === 'telnet' && !aiOpen" @click="emit('ai')"><Bot class="h-3.5 w-3.5" />AI Agent</button
+          ><button type="button" class="flex items-center gap-1.5 rounded px-2 py-1 text-xs hover:bg-muted aria-pressed:bg-muted disabled:opacity-40" :aria-pressed="!!mcpOpen" :title="activeTab?.kind === 'telnet' ? 'Telnet 会话不支持 MCP' : '终端 MCP'" :disabled="activeTab?.kind === 'telnet' && !mcpOpen" @click="emit('mcp')"><PlugZap class="h-3.5 w-3.5" />MCP</button>
         </div>
       </div>
       <div v-if="!tabs.length" class="flex flex-1 items-center justify-center overflow-auto p-8">
-        <div class="max-w-2xl">
-          <div class="mb-8 flex items-center gap-4">
-            <AppLogo class="h-16 w-16 drop-shadow-lg" />
-            <div>
-              <p class="mb-1 text-[10px] uppercase tracking-[0.25em] text-muted-foreground">MILIERX WORKSPACE</p>
-              <h1 class="text-3xl font-semibold tracking-tight">数据与主机，在一处工作。</h1>
-            </div>
-          </div>
-          <p class="max-w-lg text-sm leading-7 text-muted-foreground">从数据库查询到远程终端，再到文件传输。选择一个主机，或打开本地 Shell，继续你的工作。</p>
-          <div class="mt-8 grid grid-cols-3 gap-3">
-            <button class="workspace-card" @click="emit('database')"><Monitor class="h-5 w-5 text-primary" /><strong>数据库工作台</strong><span>连接、查询与管理数据</span></button
-            ><button class="workspace-card" @click="edit()"><Server class="h-5 w-5 text-primary" /><strong>连接远程主机</strong><span>SSH、RDP、Telnet、VNC</span></button
-            ><button class="workspace-card" :disabled="!desktop" @click="local()"><Terminal class="h-5 w-5 text-primary" /><strong>打开本地终端</strong><span>PowerShell、CMD、WSL</span></button>
+        <div class="w-full max-w-lg">
+          <Terminal class="mb-4 size-7 text-primary" aria-hidden="true" />
+          <h1 class="text-xl font-semibold tracking-tight">暂无终端会话</h1>
+          <p class="mt-2 text-sm leading-6 text-muted-foreground">从左侧选择主机，或打开本地终端。</p>
+          <div class="mt-5 grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-3">
+            <button type="button" class="workspace-card" @click="edit()"><Server class="size-4 text-primary" /><strong>添加远程主机</strong><span>SSH、RDP、Telnet、VNC</span></button>
+            <button type="button" class="workspace-card" :disabled="!desktop" @click="local()"><Terminal class="size-4 text-primary" /><strong>打开本地终端</strong><span>PowerShell、CMD、WSL</span></button>
           </div>
           <p v-if="!desktop" class="mt-5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-300">终端与 SFTP 需要 MilierX 桌面版。当前浏览器预览可查看工作台和主机配置。</p>
         </div>
@@ -628,13 +644,16 @@ defineExpose({
             <div v-if="canSaveCredentials" class="space-y-2 border-t pt-2.5">
               <div v-if="hasSaved" class="flex flex-wrap items-center justify-between gap-2">
                 <label class="flex items-center gap-2"><input v-model="useSaved" type="checkbox" />使用已保存的凭据</label>
+                <button v-if="saved?.password" type="button" class="hover:underline" :disabled="revealingPassword" :aria-expanded="revealedPassword !== undefined" @click="toggleSavedPassword">{{ revealedPassword === undefined ? "查看密码" : "隐藏密码" }}</button>
                 <button type="button" class="text-destructive hover:underline" @click="forgetCredentials">移除已保存的凭据</button>
               </div>
+              <label v-if="revealedPassword !== undefined" class="form-field">已保存的密码<input type="text" :value="revealedPassword" autocomplete="off" spellcheck="false" readonly /></label>
               <label class="flex items-center gap-2">
                 <input v-model="remember" type="checkbox" />
                 {{ hasSaved ? "保存新输入的凭据" : "将凭据保存到 Windows 凭据管理器" }}
               </label>
               <p v-if="remember" class="text-muted-foreground">选择连接时，认证成功后保存。也可以选择「仅保存」。</p>
+              <p v-if="loadingCredentials" role="status" class="text-muted-foreground">正在查询已保存的凭据…</p>
               <p v-if="credentialError" role="status" class="text-muted-foreground">{{ credentialError }}</p>
             </div>
           </div>
@@ -647,10 +666,10 @@ defineExpose({
         <p v-if="formError" role="alert" class="mt-3 text-xs text-destructive">{{ formError }}</p>
         <p v-if="testing || testStatus" role="status" class="mt-3 text-xs text-foreground">{{ testing ? "正在测试连接…" : testStatus }}</p>
         <footer class="mt-5 flex flex-wrap items-center justify-end gap-2 border-t pt-4">
-          <button v-if="desktop" type="button" class="mr-auto rounded-lg border px-3 py-2 text-xs hover:bg-muted disabled:opacity-40" :disabled="formBusy" @click="testConnection">测试连接</button>
+          <button v-if="desktop" type="button" class="mr-auto rounded-lg border px-3 py-2 text-xs hover:bg-muted disabled:opacity-40" :disabled="formBusy || loadingCredentials" @click="testConnection">测试连接</button>
           <button type="button" class="rounded-lg px-3 py-2 text-xs hover:bg-muted" :disabled="formBusy" @click="dismissForm">取消</button>
           <button type="button" class="rounded-lg border px-4 py-2 text-xs hover:bg-muted disabled:opacity-40" :disabled="formBusy" @click="save(false)">仅保存</button>
-          <button v-if="desktop" type="submit" class="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground disabled:opacity-40" :disabled="formBusy || (externalViewer && !windowsDesktop)">
+          <button v-if="desktop" type="submit" class="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground disabled:opacity-40" :disabled="formBusy || loadingCredentials || (externalViewer && !windowsDesktop)">
             <component :is="externalViewer ? Monitor : Terminal" class="size-3.5" />{{ saving ? "正在处理…" : formTitle === "添加主机" ? "保存并连接" : "连接" }}
           </button>
         </footer>

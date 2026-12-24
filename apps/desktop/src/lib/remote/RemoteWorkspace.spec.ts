@@ -8,9 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/backend/platform", () => ({ isWindows: () => true }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [] }) }));
 vi.mock("@/components/remote/SftpPane.vue", () => ({ default: { render: () => h("div", { "data-sftp-pane": true }) } }));
-vi.mock("@/components/icons/AppLogo.vue", () => ({ default: { render: () => h("span") } }));
 vi.mock("@/components/remote/TerminalPane.vue", async () => {
   const { defineComponent, h, onMounted } = await import("vue");
   return {
@@ -73,6 +71,15 @@ afterEach(async () => {
 });
 
 describe("host workspace interactions", () => {
+  it("offers terminal-only actions when no session is open", async () => {
+    mount();
+    await flush();
+    expect(root.textContent).toContain("暂无终端会话");
+    expect(root.querySelector(".workspace-card")?.textContent).toContain("添加远程主机");
+    expect(button("导入会话")).toBeTruthy();
+    expect(root.textContent).not.toContain("数据库");
+  });
+
   it("tests SSH with unsaved values and never opens a tab or saves a credential", async () => {
     mocks.invoke.mockResolvedValue("authenticated");
     mount().newHost();
@@ -374,6 +381,50 @@ describe("host workspace interactions", () => {
     });
     const sessions = root.querySelectorAll("[data-session-id]");
     expect(sessions[sessions.length - 1]?.getAttribute("data-use-saved")).toBe("false");
+  });
+
+  it("reveals a saved password only on request and uses it by reference", async () => {
+    saveHostProfiles([host]);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "milierx_host_credentials_status") return { password: true, passphrase: false };
+      if (command === "milierx_host_credentials_reveal_password") return "fixture-saved-password";
+    });
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    const form = dialog("SSH 主机配置");
+    expect(form.querySelector("input[readonly]")).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("milierx_host_credentials_reveal_password", expect.anything());
+    button("查看密码").click();
+    await flush();
+    expect(form.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe("fixture-saved-password");
+    expect(form.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    button("隐藏密码").click();
+    expect(form.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    submit(form);
+    await flush();
+    expect(root.querySelector("[data-session-id]")?.getAttribute("data-use-saved")).toBe("true");
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("fixture-saved-password");
+  });
+
+  it("drops a password lookup when the selected endpoint changes", async () => {
+    saveHostProfiles([host]);
+    let resolvePassword!: (password: string) => void;
+    const pending = new Promise<string>((resolve) => { resolvePassword = resolve; });
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "milierx_host_credentials_status") return { password: true, passphrase: false };
+      if (command === "milierx_host_credentials_reveal_password") return pending;
+    });
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    button("查看密码").click();
+    const form = dialog("SSH 主机配置");
+    input(form.querySelector('input[placeholder="IP 或域名"]')!, "other.example.test");
+    resolvePassword("fixture-late-password");
+    await flush();
+    expect(form.querySelector("input[readonly]")).toBeNull();
+    expect(form.textContent).not.toContain("fixture-late-password");
   });
 
   it("saves an opted-in password to the native store after connection and omits it from host metadata", async () => {

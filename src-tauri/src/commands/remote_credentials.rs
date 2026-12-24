@@ -79,6 +79,15 @@ fn read(entry: &keyring::Entry) -> Result<SavedCredentials, String> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn write(entry: &keyring::Entry, saved: &SavedCredentials) -> Result<(), String> {
+    let bytes = serde_json::to_vec(saved).map_err(|_| "无法保存 SSH 凭据。")?;
+    entry.set_secret(&bytes).map_err(|error| match error {
+        keyring::Error::TooLong(_, _) => "密码和私钥口令超出 Windows 凭据管理器的大小限制。",
+        _ => "无法保存 SSH 凭据到 Windows 凭据管理器。",
+    }.into())
+}
+
 pub(super) async fn load(namespace: String, scope: CredentialScope) -> Result<SavedCredentials, String> {
     #[cfg(target_os = "windows")]
     return tauri::async_runtime::spawn_blocking(move || read(&scope.entry(&namespace)?))
@@ -125,11 +134,7 @@ pub async fn milierx_host_credentials_save(
             if saved.password.is_empty() && saved.passphrase.is_empty() {
                 return Err("请输入要保存的密码或私钥口令。".into());
             }
-            let bytes = serde_json::to_vec(&saved).map_err(|_| "无法保存 SSH 凭据。")?;
-            entry.set_secret(&bytes).map_err(|error| match error {
-                keyring::Error::TooLong(_, _) => "密码和私钥口令超出 Windows 凭据管理器的大小限制。",
-                _ => "无法保存 SSH 凭据到 Windows 凭据管理器。",
-            })?;
+            write(&entry, &saved)?;
             Ok(CredentialStatus::from(&saved))
         }).await.map_err(|_| "保存 SSH 凭据的任务已结束。".to_string())?
     }
@@ -138,6 +143,54 @@ pub async fn milierx_host_credentials_save(
         let _ = (data, scope, credentials);
         Err("此平台暂不支持保存 SSH 凭据。".into())
     }
+}
+
+#[tauri::command]
+pub async fn milierx_host_credentials_import_password(
+    window: tauri::WebviewWindow,
+    data: tauri::State<'_, DataDirResolution>,
+    scope: CredentialScope,
+    password: String,
+) -> Result<bool, String> {
+    if window.label() != "main" || !scope.allows_password() || password.is_empty() {
+        return Err("无法为此连接导入 SSH 密码。".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let namespace = data.single_instance_secret();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _mutation = CREDENTIAL_MUTATION.lock().map_err(|_| "Windows 凭据管理器暂不可用。")?;
+            let entry = scope.entry(&namespace)?;
+            let mut saved = read(&entry)?;
+            if !saved.password.is_empty() {
+                return Ok(false);
+            }
+            saved.password = password;
+            write(&entry, &saved)?;
+            Ok(true)
+        }).await.map_err(|_| "导入 SSH 密码的任务已结束。".to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (data, scope, password);
+        Err("此平台暂不支持保存 SSH 凭据。".into())
+    }
+}
+
+#[tauri::command]
+pub async fn milierx_host_credentials_reveal_password(
+    window: tauri::WebviewWindow,
+    data: tauri::State<'_, DataDirResolution>,
+    scope: CredentialScope,
+) -> Result<String, String> {
+    if window.label() != "main" || !scope.allows_password() {
+        return Err("无法查看此连接的 SSH 密码。".into());
+    }
+    let saved = load(data.single_instance_secret(), scope).await?;
+    if saved.password.is_empty() {
+        return Err("此连接没有保存 SSH 密码。".into());
+    }
+    Ok(saved.password)
 }
 
 #[tauri::command]

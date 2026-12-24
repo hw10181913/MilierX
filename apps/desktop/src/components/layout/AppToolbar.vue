@@ -34,6 +34,8 @@ import {
   PanelsTopLeft,
   Pencil,
   ChevronsLeft,
+  Server,
+  Terminal,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -136,11 +138,15 @@ const { toast } = useToast();
 
 const settingsStore = useSettingsStore();
 const CONSOLIDATE_WORKSPACE_WINDOWS = "__consolidate-workspace-windows__";
+const isTerminalWorkspace = computed(() => props.workspaceMode === "remote");
+const terminalPrimaryKeys = ["newConnection", "newQuery"] as const;
+const terminalRightKeys = new Set<string>(["checkUpdates", "alwaysOnTop", "theme", "github"]);
 const toolbarItems = computed(() => settingsStore.editorSettings.toolbarItems);
 const orderedToolbarKeys = computed(() => ({
-  primary: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "left").filter((key) => !isToolbarMenuItem(key) || toolbarItems.value.pinnedMenuItems.includes(key)),
-  menu: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "menu"),
-  right: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "right"),
+  primary: isTerminalWorkspace.value ? terminalPrimaryKeys : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "left").filter((key) =>
+    !isToolbarMenuItem(key) || toolbarItems.value.pinnedMenuItems.includes(key)),
+  menu: isTerminalWorkspace.value ? [] : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "menu"),
+  right: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "right").filter((key) => !isTerminalWorkspace.value || terminalRightKeys.has(key)),
   controls: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "controls"),
 }));
 watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
@@ -157,7 +163,7 @@ function workspaceWindowName(label: string) {
 }
 const workspaceWindowCaption = computed(() => (isDesktop && props.workspaceWindowLabel ? workspaceWindowName(props.workspaceWindowLabel) : ""));
 const workspaceWindowMenuVisible = computed(() => {
-  if (!isDesktop || !props.workspaceWindowLabel) return false;
+  if (isTerminalWorkspace.value || !isDesktop || !props.workspaceWindowLabel) return false;
   if (props.workspaceWindowLabel === "main" && !settingsStore.editorSettings.crossWindowTabDragPreviewEnabled) return false;
   return props.workspaceWindowLabel !== "main" || (props.workspaceWindowTargets?.length ?? 0) > 0;
 });
@@ -216,8 +222,8 @@ const updateTooltip = computed(() => {
   return t("updates.check");
 });
 const sidebarExpandTooltip = computed(() => formatShortcutTooltip(t("sidebar.expand"), settingsStore.editorSettings.shortcuts.toggleSidebar));
-const newConnectionLabel = computed(() => (props.workspaceMode === "remote" ? "新建主机" : t("toolbar.newConnection")));
-const newQueryLabel = computed(() => (props.workspaceMode === "remote" ? "新建终端" : t("toolbar.newQuery")));
+const newConnectionLabel = computed(() => (isTerminalWorkspace.value ? "新建主机" : t("toolbar.newConnection")));
+const newQueryLabel = computed(() => (isTerminalWorkspace.value ? "新建终端" : t("toolbar.newQuery")));
 const newQueryTooltip = computed(() => formatShortcutTooltip(newQueryLabel.value, settingsStore.editorSettings.shortcuts.newQuery));
 const aiTooltip = computed(() => formatShortcutTooltip("AI", settingsStore.editorSettings.shortcuts.toggleAiPanel));
 const settingsTooltip = computed(() => (props.hasMcpUpdateAvailable ? t("toolbar.mcpUpdateAvailable") : formatShortcutTooltip(t("settings.title"), settingsStore.editorSettings.shortcuts.openSettings)));
@@ -289,12 +295,12 @@ function onToolbarDblClick(e: MouseEvent) {
   toggleMaximize();
 }
 
+const workspaceHeader = ref<HTMLElement>();
 const toolbarEl = ref<HTMLElement>();
-const newConnectionLabelEl = shallowRef<HTMLElement>();
 const toolbarCollapsed = ref(false);
 let primaryToolbarExpandedRequiredWidth: number | null = null;
 const pluginCenterGroup = shallowRef<HTMLElement | null>(null);
-const showPluginCenterShortcuts = computed(() => settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === "plugin-center");
+const showPluginCenterShortcuts = computed(() => !isTerminalWorkspace.value && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === "plugin-center");
 const shouldReserveTrafficLightInset = computed(() => shouldReserveMacTrafficLightInset(isMac, isFullscreen.value, isDesktop));
 
 function checkToolbarWidth() {
@@ -428,6 +434,7 @@ const collapsibleRightItemDefs = computed(() => {
     });
   }
   const order = orderedToolbarKeys.value.right;
+  if (isTerminalWorkspace.value) return orderToolbarItems(items.filter(({ key }) => terminalRightKeys.has(key)), order, (item) => item.key);
   const unchanged = order.every((key, index) => key === TOOLBAR_ITEM_GROUPS.right[index]);
   return unchanged ? items : orderToolbarItems(items, order, (item) => item.key);
 });
@@ -635,17 +642,15 @@ function scheduleTrafficLightSync() {
   if (trafficLightSyncRaf) cancelAnimationFrame(trafficLightSyncRaf);
   trafficLightSyncRaf = requestAnimationFrame(() => {
     trafficLightSyncRaf = 0;
-    void syncTrafficLightsToToolbar();
+    void syncTrafficLightsToHeader();
   });
 }
 
-async function syncTrafficLightsToToolbar() {
+async function syncTrafficLightsToHeader() {
   if (!shouldReserveTrafficLightInset.value) return;
-  const toolbarRect = toolbarEl.value?.getBoundingClientRect();
-  const targetEl = newConnectionLabelEl.value;
-  const targetRect = targetEl?.getBoundingClientRect();
-  if (!toolbarRect || !targetRect) return;
-  const targetCenterY = targetRect.top - toolbarRect.top + targetRect.height / 2;
+  const headerHeight = workspaceHeader.value?.getBoundingClientRect().height;
+  if (!headerHeight) return;
+  const targetCenterY = headerHeight / 2;
   const positionKey = `${targetCenterY}:${settingsStore.editorSettings.uiScale}`;
   if (lastTrafficLightPosition === positionKey) return;
   lastTrafficLightPosition = positionKey;
@@ -678,7 +683,6 @@ function resetToolbarMeasurement() {
   resetRightToolbarMeasurement();
   scheduleTrafficLightSync();
 }
-watch(measuredTrafficLightInset, resetRightToolbarMeasurement);
 watch(collapsibleRightItemDefs, resetToolbarMeasurement, { flush: "post" });
 watch(toolbarItems, resetToolbarMeasurement, { deep: true, flush: "post" });
 watch(() => [workspaceWindowMenuVisible.value, workspaceWindowCaption.value, props.hasUpdateAvailable, props.showLogout, showAlwaysOnTopButton.value, isAlwaysOnTop.value, props.canNewQuery, props.hasClosedTabs, props.agentDriverUpdateCount], resetToolbarMeasurement, { flush: "post" });
@@ -691,7 +695,6 @@ watch(
   },
   { flush: "post" },
 );
-watch(() => settingsStore.editorSettings.webLogoPosition, resetToolbarMeasurement, { flush: "post" });
 watch(() => props.showSidebarExpand, resetToolbarMeasurement, { flush: "post" });
 watch(() => settingsStore.editorSettings.uiFontFamily, resetToolbarMeasurement, { flush: "post" });
 watch(
@@ -759,7 +762,7 @@ function toolbarMenuItemKey(item: ToolbarMenuItem): string {
   return toolbarMenuItemKeys[item.value] ?? item.value;
 }
 
-function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
+function buildDatabaseToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
   const items: ToolbarMenuItem[] = [];
   items.push({ value: "bookmarks", label: t("editor.bookmarks.workspaceTitle"), icon: BookMarked, action: () => emit("open-bookmarks"), disabled: false });
 
@@ -850,8 +853,13 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
     });
   }
 
-  if (toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: newConnectionLabel.value, icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
-  if (toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: newQueryLabel.value, icon: FilePlus2, action: () => emit("new-query"), disabled: false });
+  return items;
+}
+
+function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
+  const items = isTerminalWorkspace.value ? [] : buildDatabaseToolbarMenuItems(includeVisiblePrimaryItems);
+  if (!isTerminalWorkspace.value && toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: newConnectionLabel.value, icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
+  if (!isTerminalWorkspace.value && toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: newQueryLabel.value, icon: FilePlus2, action: () => emit("new-query"), disabled: false });
   if (toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
   if (toolbarItems.value.logout === false && props.showLogout) items.push({ value: "logout", label: t("auth.logout"), icon: LogOut, action: () => emit("logout"), disabled: false });
 
@@ -902,18 +910,15 @@ function isRightItemVisible(key: string) {
 }
 
 const toolbarTextButtonClass = "h-8 px-2 text-xs gap-1 leading-none";
-const toolbarTextLabelClass = ["inline-flex translate-y-px items-center leading-none", !isDesktop && "max-[760px]:sr-only"];
+const toolbarTextLabelClass = computed(() => ["inline-flex translate-y-px items-center leading-none", !isDesktop && !isTerminalWorkspace.value && "max-[760px]:sr-only"]);
 const toolbarDropdownTriggerClass = `app-toolbar-more inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-xs font-medium leading-none hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 transition-colors [&>span:first-child]:translate-y-px [&>svg]:shrink-0`;
-const toolbarStyle = computed(() => {
+const workspaceHeaderStyle = computed(() => {
   if (!shouldReserveTrafficLightInset.value) return undefined;
   return {
     paddingLeft: `${measuredTrafficLightInset.value ?? parseInt(macTrafficLightInsetPaddingForScale(settingsStore.editorSettings.uiScale), 10)}px`,
   };
 });
 
-function setNewConnectionLabelEl(el: unknown): void {
-  newConnectionLabelEl.value = (el as HTMLElement | null) ?? undefined;
-}
 function setPluginCenterGroup(el: unknown): void {
   pluginCenterGroup.value = el as HTMLElement | null;
 }
@@ -929,12 +934,22 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 </script>
 
 <template>
-  <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden" :style="toolbarStyle" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
-    <div v-if="isDesktop || webLogoPosition === 'left'" class="flex items-center gap-1.5 h-8 px-2 shrink-0 select-none mr-0.5" title="MilierX" :data-testid="isDesktop ? 'desktop-brand-logo' : 'web-brand-logo'">
+  <header ref="workspaceHeader" data-workspace-header class="flex h-10 shrink-0 items-center gap-1 border-b bg-(--dbx-chrome) px-2" :style="workspaceHeaderStyle" data-tauri-drag-region @dblclick="onToolbarDblClick">
+    <div v-if="isDesktop || webLogoPosition === 'left'" class="flex h-8 shrink-0 select-none items-center gap-1.5 px-1.5" title="MilierX" :data-testid="isDesktop ? 'desktop-brand-logo' : 'web-brand-logo'">
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
-      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px" :class="!isDesktop && 'max-[760px]:sr-only'">MilierX</span>
+      <span class="translate-y-px text-xs font-bold tracking-tight text-foreground/90 max-[520px]:sr-only">MilierX</span>
     </div>
-    <Tooltip v-if="showSidebarExpand">
+    <slot name="workspace-navigation" />
+    <div class="min-w-0 flex-1 self-stretch" data-tauri-drag-region />
+    <div v-if="!isDesktop && webLogoPosition === 'right'" class="flex h-8 shrink-0 select-none items-center gap-1.5 px-1.5" title="MilierX" data-testid="web-brand-logo">
+      <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
+      <span class="translate-y-px text-xs font-bold tracking-tight text-foreground/90 max-[520px]:sr-only">MilierX</span>
+    </div>
+    <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
+  </header>
+
+  <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b shrink-0 overflow-hidden" role="group" :aria-label="isTerminalWorkspace ? '终端工作台工具' : '数据库工作台工具'" :data-workspace-actions="isTerminalWorkspace ? 'remote' : 'database'" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
+    <Tooltip v-if="showSidebarExpand && !isTerminalWorkspace">
       <TooltipTrigger as-child>
         <Button variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :aria-label="t('sidebar.expand')" @click="emit('expand-sidebar')">
           <ChevronsRight class="h-4 w-4" />
@@ -943,16 +958,16 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       <TooltipContent>{{ sidebarExpandTooltip }}</TooltipContent>
     </Tooltip>
     <template v-for="{ key: toolbarKey, menuAction } in primaryToolbarEntries" :key="toolbarKey">
-      <Button data-toolbar-item="newConnection" v-if="toolbarKey === 'newConnection' && toolbarItems.newConnection !== false" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-connection')">
+      <Button data-toolbar-item="newConnection" v-if="toolbarKey === 'newConnection' && (isTerminalWorkspace || toolbarItems.newConnection !== false)" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-connection')">
         <span class="inline-flex items-center gap-1">
-          <DatabaseZap class="h-3.5 w-3.5" />
-          <span :ref="setNewConnectionLabelEl" :class="toolbarTextLabelClass">{{ newConnectionLabel }}</span>
+          <component :is="isTerminalWorkspace ? Server : DatabaseZap" class="h-3.5 w-3.5" />
+          <span :class="toolbarTextLabelClass">{{ newConnectionLabel }}</span>
         </span>
       </Button>
-      <Tooltip v-if="toolbarKey === 'newQuery' && toolbarItems.newQuery !== false && canNewQuery">
+      <Tooltip v-if="toolbarKey === 'newQuery' && (isTerminalWorkspace || toolbarItems.newQuery !== false) && canNewQuery">
         <TooltipTrigger as-child>
           <Button data-toolbar-item="newQuery" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-query')">
-            <FilePlus2 class="h-3.5 w-3.5" />
+            <component :is="isTerminalWorkspace ? Terminal : FilePlus2" class="h-3.5 w-3.5" />
             <span :class="toolbarTextLabelClass">{{ newQueryLabel }}</span>
           </Button>
         </TooltipTrigger>
@@ -982,6 +997,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     <PluginShortcutToolbar v-if="toolbarCollapsed && showPluginCenterShortcuts" dropdown-only @layout-change="handlePluginToolbarLayout" />
     <LightDropdown
       v-if="toolbarCollapsed ? collapsedItems.length > 0 : showMoreDropdown"
+      :key="workspaceMode ?? 'database'"
       model-value=""
       :items="toolbarCollapsed ? collapsedItems : moreItems"
       :aria-label="t('common.more')"
@@ -1019,7 +1035,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </span>
     </div>
 
-    <Dialog :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
+    <Dialog v-if="!isTerminalWorkspace" :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
       <DialogContent>
         <DialogHeader class="pr-8">
           <DialogTitle class="wrap-anywhere">{{ t("contextMenu.renameWorkspaceWindow", { name: workspaceWindowRenameTarget ? workspaceWindowName(workspaceWindowRenameTarget) : "" }) }}</DialogTitle>
@@ -1043,7 +1059,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 
     <!-- Right-side items wrapped in overflow-aware container -->
     <div ref="rightWrapper" data-toolbar-right-actions class="flex min-w-0 items-center gap-0.5 overflow-hidden">
-      <PluginShortcutToolbar v-if="settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'toolbar'" @layout-change="handlePluginToolbarLayout" /><template v-for="toolbarKey in orderedToolbarKeys.right" :key="toolbarKey"
+      <PluginShortcutToolbar v-if="!isTerminalWorkspace && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'toolbar'" @layout-change="handlePluginToolbarLayout" /><template v-for="toolbarKey in orderedToolbarKeys.right" :key="toolbarKey"
         ><template v-if="toolbarKey === 'checkUpdates' && showToolbarUpdateEntry">
           <Tooltip>
             <TooltipTrigger as-child>
@@ -1251,11 +1267,6 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       <TooltipContent>{{ t(showRightToolbarLabels ? "toolbar.hideRightToolbarLabels" : "toolbar.showRightToolbarLabels") }}</TooltipContent>
     </Tooltip>
 
-    <div v-if="!isDesktop && webLogoPosition === 'right'" class="flex items-center gap-1.5 h-8 px-2 shrink-0 select-none" title="MilierX" data-testid="web-brand-logo">
-      <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
-      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px max-[760px]:sr-only">MilierX</span>
-    </div>
-
     <template v-for="toolbarKey in orderedToolbarKeys.controls" :key="toolbarKey"
       ><Tooltip v-if="toolbarKey === 'settings' && toolbarItems.settings !== false">
         <TooltipTrigger as-child>
@@ -1286,8 +1297,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </Tooltip></template
     >
 
-    <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
-    <RecentClosedTabsDialog v-if="showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
+    <RecentClosedTabsDialog v-if="!isTerminalWorkspace && showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>
 

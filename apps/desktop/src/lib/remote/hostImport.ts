@@ -1,9 +1,14 @@
 import { uuid } from "@/lib/common/utils";
-import { hostProtocols, sanitizeProfile, type HostProfile, type HostProtocol } from "./workspace";
+import { hostProtocols, sanitizeProfile, usesPassword, type HostProfile, type HostProtocol } from "./workspace";
 
 export const maxImportBytes = 1024 * 1024;
 export const maxHosts = 1000;
 export type ImportFormat = "xterminal" | "xshell" | "rdp";
+export interface HostImportResult {
+  profiles: HostProfile[];
+  sshPasswords: Map<string, string>;
+  skipped: number;
+}
 type Fields = Record<string, unknown>;
 
 function text(value: unknown): string { return typeof value === "string" ? value.trim() : ""; }
@@ -44,10 +49,10 @@ function xterminalRows(content: string): unknown[] {
   }
   return content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !/^(#|\/\/)/.test(line)).map((line) => {
     if (/^[a-z][\w-]*\s*=/i.test(line)) return keyValueFields(line);
-    const [address, user, , title] = line.split("|").map((value) => value.trim());
+    const [address, user, password, title] = line.split("|").map((value) => value.trim());
     if (!address) return null;
     const at = address.lastIndexOf("@");
-    return { host: address.slice(at + 1), user: user || (at >= 0 ? address.slice(0, at) : ""), title };
+    return { host: address.slice(at + 1), user: user || (at >= 0 ? address.slice(0, at) : ""), password, title };
   });
 }
 
@@ -78,7 +83,7 @@ function rdpRow(content: string): Fields {
   return { host: address.host, port: address.port ?? fields["server port:i"], protocol: "rdp" };
 }
 
-function importProfile(value: unknown, fallback: HostProtocol, group: string, name: string): HostProfile {
+function importProfile(value: unknown, fallback: HostProtocol, group: string, name: string) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("无效的记录");
   const fields = Object.fromEntries(Object.entries(value).map(([key, item]) => [key.toLowerCase(), item])) as Fields;
   const address = endpoint(fields.host ?? fields.address);
@@ -86,27 +91,31 @@ function importProfile(value: unknown, fallback: HostProtocol, group: string, na
   const protocol = text(fields.protocol).toLowerCase() || fallback;
   const auth = text(fields.auth ?? fields.authtype).toLowerCase();
   const authMethod = auth === "privatekey" || auth === "key" ? "key" : auth === "keyboard" || auth === "keyboard-interactive" ? "keyboard-interactive" : "password";
-  // Imported archives may contain secrets, key references and scripts. Only
-  // connection metadata enters the workspace, and it never opens a session.
-  return sanitizeProfile({
+  const profile = sanitizeProfile({
     id: uuid(), protocol, host: address.host, port: fields.port ?? address.port,
     username: fields.username || fields.user, name: fields.title || fields.name || name, group, authMethod,
   });
+  const password = [fields.password, fields.pass].find((item): item is string => typeof item === "string" && item.length > 0);
+  return { profile, password };
 }
 
-export function parseHostImport(input: string, format: ImportFormat, protocol: HostProtocol, group: string, filename = "") {
+export function parseHostImport(input: string, format: ImportFormat, protocol: HostProtocol, group: string, filename = ""): HostImportResult {
   if (input.length > maxImportBytes || new TextEncoder().encode(input).length > maxImportBytes) throw new Error("单份导入内容不能超过 1 MB。");
   const content = input.trim();
-  if (!content) return { profiles: [] as HostProfile[], skipped: 0 };
+  const result: HostImportResult = { profiles: [], sshPasswords: new Map(), skipped: 0 };
+  if (!content) return result;
   const rows = format === "xterminal" ? xterminalRows(content) : [format === "xshell" ? xshellRow(content) : rdpRow(content)];
   if (rows.length > maxHosts) throw new Error(`一次最多导入 ${maxHosts} 条连接。`);
-  const profiles: HostProfile[] = [];
-  let skipped = 0;
   for (const row of rows) {
-    try { profiles.push(importProfile(row, protocol, group, filename.replace(/\.(xsh|rdp)$/i, ""))); }
-    catch { skipped++; }
+    try {
+      const { profile, password } = importProfile(row, protocol, group, filename.replace(/\.(xsh|rdp)$/i, ""));
+      result.profiles.push(profile);
+      if (format === "xterminal" && (profile.protocol ?? "ssh") === "ssh" && usesPassword(profile.authMethod) && password) {
+        result.sshPasswords.set(profile.id, password);
+      }
+    } catch { result.skipped++; }
   }
-  return { profiles, skipped };
+  return result;
 }
 
 export async function readHostImportFile(file: File) {
@@ -118,17 +127,31 @@ export async function readHostImportFile(file: File) {
   catch { return new TextDecoder("gb18030", { fatal: true }).decode(bytes); }
 }
 
-export function newHostImports(existing: readonly HostProfile[], candidates: readonly HostProfile[]) {
+export function planHostImport(existing: readonly HostProfile[], source: HostImportResult, allowPasswords: boolean) {
   const key = (profile: HostProfile) => JSON.stringify([
     profile.group, profile.protocol ?? "ssh", profile.host.toLowerCase().replace(/^\[|\]$/g, ""), profile.port, profile.username,
   ]);
-  const keys = new Set(existing.map(key));
-  return candidates.filter((profile) => {
+  const byIdentity = new Map<string, HostProfile>();
+  for (const profile of existing) {
     const identity = key(profile);
-    if (keys.has(identity)) return false;
-    keys.add(identity);
-    return true;
-  });
+    if (!byIdentity.has(identity)) byIdentity.set(identity, profile);
+  }
+  const additions: HostProfile[] = [];
+  const passwords = new Map<string, { profile: HostProfile; password: string }>();
+  for (const profile of source.profiles) {
+    const identity = key(profile);
+    let target = byIdentity.get(identity);
+    if (!target) {
+      target = profile;
+      byIdentity.set(identity, target);
+      additions.push(target);
+    }
+    const password = allowPasswords ? source.sshPasswords.get(profile.id) : undefined;
+    if (password && target.authMethod === profile.authMethod && !passwords.has(target.id)) {
+      passwords.set(target.id, { profile: target, password });
+    }
+  }
+  return { additions, passwords };
 }
 
 export const importFormats = {
