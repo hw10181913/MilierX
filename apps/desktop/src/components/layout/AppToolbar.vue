@@ -36,7 +36,10 @@ import {
   ChevronsLeft,
   Server,
   Terminal,
+  SquareTerminal,
+  NotebookPen,
 } from "@lucide/vue";
+import type { LibraryKind } from "@/lib/remote/terminalLibrary";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -139,6 +142,11 @@ const { toast } = useToast();
 const settingsStore = useSettingsStore();
 const CONSOLIDATE_WORKSPACE_WINDOWS = "__consolidate-workspace-windows__";
 const isTerminalWorkspace = computed(() => props.workspaceMode === "remote");
+const library = defineModel<LibraryKind>("library");
+const libraryTools = [
+  { kind: "command", label: "命令管理", icon: SquareTerminal },
+  { kind: "note", label: "笔记", icon: NotebookPen },
+] as const;
 const terminalPrimaryKeys = ["newConnection", "newQuery"] as const;
 const terminalRightKeys = new Set<string>(["checkUpdates", "alwaysOnTop", "theme", "github"]);
 const toolbarItems = computed(() => settingsStore.editorSettings.toolbarItems);
@@ -992,6 +1000,15 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </div>
       <Button v-if="menuAction && !toolbarCollapsed" :data-toolbar-item="toolbarKey" variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :disabled="menuAction.disabled" :title="menuAction.label" :aria-label="menuAction.label" @click="menuAction.action">
         <component :is="menuAction.icon" class="size-3.5" />
+      </Button>
+    </template>
+    <template v-if="isTerminalWorkspace">
+      <span aria-hidden="true" class="mx-1 h-4 border-l" />
+      <Button v-for="tool in libraryTools" :key="tool.kind" type="button" variant="ghost" size="sm"
+        :class="toolbarTextButtonClass" class="aria-pressed:bg-emerald-500/10 aria-pressed:text-emerald-700 dark:aria-pressed:text-emerald-400"
+        :aria-pressed="library === tool.kind" :title="tool.label"
+        @click="library = library === tool.kind ? undefined : tool.kind">
+        <component :is="tool.icon" class="size-3.5" /><span class="max-[580px]:sr-only">{{ tool.label }}</span>
       </Button>
     </template>
     <PluginShortcutToolbar v-if="toolbarCollapsed && showPluginCenterShortcuts" dropdown-only @layout-change="handlePluginToolbarLayout" />

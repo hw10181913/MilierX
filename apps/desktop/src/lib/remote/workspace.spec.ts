@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { addHostGroup, base64ToBytes, bytesToBase64, DEFAULT_HOST_GROUP, deleteHostGroup, hostWorkspaceForSync, readHostGroups, readHostProfiles, remoteJoin, remoteParent, renameHostGroup, restoreSyncedHostWorkspace, sanitizeProfile, saveHostProfiles, saveHostWorkspace } from "./workspace";
+import { addHostGroup, base64ToBytes, bytesToBase64, credentialScope, DEFAULT_HOST_GROUP, deleteHostGroup, hostWorkspaceForSync, readHostGroups, readHostProfiles, remoteJoin, remoteParent, renameHostGroup, restoreSyncedHostWorkspace, sanitizeProfile, saveHostProfiles, saveHostWorkspace, terminalConnectionFields } from "./workspace";
 
 const key = "milierx.host-profiles.v1";
 const profile = { id: "host-one", host: "dev.example.test", name: "开发机", group: "开发", port: 22, username: "tester", authMethod: "password" as const, keyPath: "" };
@@ -77,6 +77,65 @@ describe("MilierX host metadata storage", () => {
     saveHostProfiles([profile]);
     expect(() => saveHostProfiles([{ ...profile, port: 70000 }])).toThrow();
     expect(readHostProfiles()).toEqual([profile]);
+  });
+});
+
+describe("SSH connection preferences", () => {
+  const transport = { connectTimeoutMs: 120000, keepaliveIntervalMs: 0, terminalType: "screen-256color" as const };
+  const advanced = { ...profile, ...transport, environment: "prod" as const, note: "第一行\n第二行", monitorOnConnect: true, newSession: true, sftpPath: "/目录/with space" };
+
+  it("round-trips SSH settings and passes only the transport fields to both connection commands", () => {
+    saveHostWorkspace({ profiles: [advanced], groups: [] });
+    const [saved] = readHostProfiles();
+    expect(saved).toEqual(advanced);
+    expect(credentialScope(saved!)).toEqual(credentialScope(profile));
+    expect(terminalConnectionFields(saved)).toStrictEqual({ ...terminalConnectionFields(profile), ...transport });
+    expect(sanitizeProfile({ ...advanced, keepaliveIntervalMs: 1000, connectTimeoutMs: 1000 })).toMatchObject({ keepaliveIntervalMs: 1000, connectTimeoutMs: 1000 });
+    expect(sanitizeProfile({ ...advanced, keepaliveIntervalMs: 300000 }).keepaliveIntervalMs).toBe(300000);
+  });
+
+  it("retains implicit SSH defaults on existing and cleared profiles", () => {
+    expect(sanitizeProfile({ ...profile, note: "", environment: "", newSession: false, monitorOnConnect: false, terminalType: "", sftpPath: ".", connectTimeoutMs: "", keepaliveIntervalMs: "" })).toStrictEqual(profile);
+    expect(sanitizeProfile({ ...profile, note: "一\r\n二", sftpPath: "/" })).toStrictEqual({ ...profile, note: "一\n二", sftpPath: "/" });
+    expect(terminalConnectionFields(profile)).not.toHaveProperty("connectTimeoutMs");
+    expect(terminalConnectionFields()).not.toHaveProperty("terminalType");
+  });
+
+  it.each(["telnet", "rdp", "vnc"] as const)("drops all SSH-specific settings when switching to %s", protocol => {
+    const other = { ...advanced, protocol };
+    expect(sanitizeProfile(other)).toStrictEqual(sanitizeProfile({ ...profile, protocol }));
+    expect(terminalConnectionFields(other)).not.toHaveProperty("keepaliveIntervalMs");
+    expect(terminalConnectionFields(other)).not.toHaveProperty("connectTimeoutMs");
+    expect(terminalConnectionFields(other)).not.toHaveProperty("terminalType");
+  });
+
+  it.each([
+    { environment: "unknown" }, { note: "a".repeat(1001) }, { note: "bad\0note" }, { note: { password: "secret" } },
+    { connectTimeoutMs: 999 }, { connectTimeoutMs: 120001 }, { connectTimeoutMs: 2000.5 },
+    { keepaliveIntervalMs: -1 }, { keepaliveIntervalMs: 1 }, { keepaliveIntervalMs: 300001 }, { keepaliveIntervalMs: false },
+    { terminalType: "xterm\n" }, { sftpPath: "relative/path" }, { sftpPath: "/x\0" },
+    { monitorOnConnect: "true" }, { newSession: 1 },
+  ])("rejects invalid SSH form values but recovers the other settings in damaged storage ($#)", invalid => {
+    const candidate = { ...profile, sftpPath: "/valid", environment: "dev", ...invalid };
+    expect(() => sanitizeProfile(candidate)).toThrow();
+    localStorage.setItem(key, JSON.stringify([candidate]));
+    const [saved] = readHostProfiles();
+    expect(saved).toMatchObject(profile);
+    expect(saved).not.toHaveProperty(Object.keys(invalid)[0]!);
+    if (!("sftpPath" in invalid)) expect(saved!.sftpPath).toBe("/valid");
+    if (!("environment" in invalid)) expect(saved!.environment).toBe("dev");
+  });
+
+  it("keeps notes and monitoring consent local to the same identity on sync and restore", () => {
+    saveHostProfiles([advanced]);
+    const [synced] = hostWorkspaceForSync().profiles;
+    expect(synced).not.toHaveProperty("note");
+    expect(synced).not.toHaveProperty("monitorOnConnect");
+    expect(synced).toMatchObject({ ...transport, environment: "prod" });
+    restoreSyncedHostWorkspace({ profiles: [{ ...synced!, name: "云端改名", note: "忽略", monitorOnConnect: false }], groups: [] });
+    expect(readHostProfiles()).toEqual([{ ...advanced, name: "云端改名" }]);
+    restoreSyncedHostWorkspace({ profiles: [{ ...advanced, port: 2222 }, { ...advanced, id: "other" }], groups: [] });
+    expect(readHostProfiles()).toEqual([{ ...synced, port: 2222 }, { ...synced, id: "other" }]);
   });
 });
 

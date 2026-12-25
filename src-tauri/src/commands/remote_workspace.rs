@@ -1,7 +1,7 @@
 //! MilierX terminal and SFTP sessions. Sessions are owned by their creating window;
 //! credentials are used only while opening the SSH transport and are never persisted.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use dbx_core::db::ssh_tunnel::connect_and_authenticate;
+use dbx_core::db::ssh_tunnel::{connect_and_authenticate, SshConnectionTiming};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
@@ -355,9 +355,39 @@ pub struct RemoteConnection {
     passphrase: String,
     #[serde(default)]
     saved_profile_id: Option<String>,
+    #[serde(default)]
+    connect_timeout_ms: Option<u64>,
+    #[serde(default)]
+    keepalive_interval_ms: Option<u64>,
+    #[serde(default)]
+    terminal_type: Option<String>,
 }
 fn ssh_port() -> u16 {
     22
+}
+
+impl RemoteConnection {
+    fn ssh_terminal_type(&self) -> &str {
+        self.terminal_type.as_deref().unwrap_or("xterm-256color")
+    }
+
+    // Called before accessing saved credentials or starting either an SSH test or a live session.
+    fn validate_ssh_settings(&self) -> Result<SshConnectionTiming, String> {
+        let timeout = self.connect_timeout_ms.unwrap_or(20_000);
+        if !(1_000..=120_000).contains(&timeout) {
+            return Err("SSH 连接超时应为 1000–120000 毫秒。".into());
+        }
+        if !matches!(self.keepalive_interval_ms, None | Some(0 | 1_000..=300_000)) {
+            return Err("SSH 保活间隔应为 1000–300000 毫秒，或设为 0 关闭保活。".into());
+        }
+        if !matches!(self.ssh_terminal_type(), "xterm-256color" | "xterm" | "screen-256color" | "vt100" | "linux") {
+            return Err("不支持的 SSH 终端类型。".into());
+        }
+        Ok(SshConnectionTiming {
+            connect_timeout: Duration::from_millis(timeout),
+            keepalive_interval: self.keepalive_interval_ms.map(Duration::from_millis),
+        })
+    }
 }
 
 fn session_target_label(config: &OpenConfig) -> String {
@@ -639,6 +669,7 @@ async fn authenticate_ssh(app: &AppHandle, config: &mut RemoteConnection) -> Res
     if config.host.trim().is_empty() || config.username.trim().is_empty() || config.port == 0 {
         return Err("请填写主机、端口和用户名".into());
     }
+    let timing = config.validate_ssh_settings()?;
     let data = app.state::<crate::data_dir::DataDirResolution>();
     let known_hosts = data.data_dir.join("known_hosts");
     let auth_method = match config.auth_method.as_str() {
@@ -676,7 +707,7 @@ async fn authenticate_ssh(app: &AppHandle, config: &mut RemoteConnection) -> Res
             "",
             "",
             auth_method,
-            20,
+            timing,
             &known_hosts,
             "",
         )
@@ -711,7 +742,7 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
     channel
         .request_pty(
             true,
-            "xterm-256color",
+            config.connection.ssh_terminal_type(),
             config.cols.clamp(2, 1000) as u32,
             config.rows.clamp(1, 500) as u32,
             0,
@@ -810,11 +841,7 @@ async fn open_ssh(app: AppHandle, session: Arc<Session>, mut config: OpenConfig)
 }
 
 async fn connect_remote_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
-    let host = super::remote_desktop::remote_address(host, port)?;
-    tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port)))
-        .await
-        .map_err(|_| "连接超时".to_string())?
-        .map_err(|error| format!("连接失败：{error}"))
+    super::remote_tcp::connect(host, port, Duration::from_secs(10)).await.map_err(|error| error.message())
 }
 
 async fn open_telnet(app: AppHandle, session: Arc<Session>, config: OpenConfig) -> Result<OpenResult, String> {
@@ -1363,6 +1390,50 @@ pub fn milierx_transfer_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ssh_open_and_test_share_defaults_and_millisecond_settings() {
+        let mut request = serde_json::json!({"kind":"ssh","sessionId":"demo","cols":80,"rows":24});
+        let defaults: OpenConfig = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(defaults.connection.validate_ssh_settings().unwrap(), SshConnectionTiming::from(20));
+        assert_eq!(defaults.connection.ssh_terminal_type(), "xterm-256color");
+        request["connectTimeoutMs"] = 12_345.into();
+        request["keepaliveIntervalMs"] = 5_555.into();
+        request["terminalType"] = "screen-256color".into();
+        let open: OpenConfig = serde_json::from_value(request.clone()).unwrap();
+        let test: RemoteConnection = serde_json::from_value(request).unwrap();
+        for connection in [&open.connection, &test] {
+            let timing = connection.validate_ssh_settings().unwrap();
+            assert_eq!(timing.connect_timeout, Duration::from_millis(12_345));
+            assert_eq!(timing.keepalive_interval, Some(Duration::from_millis(5_555)));
+            assert_eq!(connection.ssh_terminal_type(), "screen-256color");
+        }
+    }
+
+    #[test]
+    fn ssh_settings_enforce_ranges_and_supported_terminal_types() {
+        let mut config: RemoteConnection = serde_json::from_value(serde_json::json!({"kind":"ssh"})).unwrap();
+        for timeout in [0, 999, 1_000, 120_000, 120_001] {
+            config.connect_timeout_ms = Some(timeout);
+            assert_eq!(config.validate_ssh_settings().is_ok(), matches!(timeout, 1_000 | 120_000));
+        }
+        config.connect_timeout_ms = None;
+        for interval in [0, 1, 999, 1_000, 300_000, 300_001] {
+            config.keepalive_interval_ms = Some(interval);
+            assert_eq!(config.validate_ssh_settings().is_ok(), matches!(interval, 0 | 1_000 | 300_000));
+        }
+        config.keepalive_interval_ms = Some(0);
+        assert_eq!(config.validate_ssh_settings().unwrap().keepalive_interval, Some(Duration::ZERO));
+        for term in ["xterm-256color", "xterm", "screen-256color", "vt100", "linux"] {
+            config.terminal_type = Some(term.into());
+            assert!(config.validate_ssh_settings().is_ok());
+            assert_eq!(config.ssh_terminal_type(), term);
+        }
+        for term in ["", "xterm\n", "unsupported"] {
+            config.terminal_type = Some(term.into());
+            assert!(config.validate_ssh_settings().is_err());
+        }
+    }
+
     #[test]
     fn terminal_size_and_id_validation() {
         assert_eq!((size(0, 0).cols, size(0, 0).rows), (2, 1));

@@ -16,6 +16,8 @@ export const hostProtocols = {
 } as const;
 export type HostProtocol = keyof typeof hostProtocols;
 export type TerminalKind = "local" | "ssh" | "telnet";
+export const sshEnvironments = ["dev", "stg", "prod"] as const;
+export const sshTerminalTypes = ["xterm-256color", "xterm", "screen-256color", "vt100", "linux"] as const;
 
 export interface HostProfile {
   id: string;
@@ -27,6 +29,14 @@ export interface HostProfile {
   authMethod: HostAuthMethod;
   keyPath: string;
   protocol?: HostProtocol;
+  environment?: typeof sshEnvironments[number];
+  note?: string;
+  connectTimeoutMs?: number;
+  keepaliveIntervalMs?: number;
+  terminalType?: typeof sshTerminalTypes[number];
+  monitorOnConnect?: boolean;
+  newSession?: boolean;
+  sftpPath?: string;
 }
 export interface HostGroup {
   name: string;
@@ -39,10 +49,14 @@ export interface HostWorkspace {
 export const DEFAULT_HOST_GROUP = "默认分组";
 
 export function terminalConnectionFields(profile?: HostProfile, password = "", passphrase = "", useSaved = false) {
+  const ssh = profile && (profile.protocol ?? "ssh") === "ssh" ? profile : undefined;
   return {
     host: profile?.host, port: profile?.port, username: profile?.username,
     authMethod: profile?.authMethod, keyPath: profile?.keyPath, password, passphrase,
     savedProfileId: useSaved ? profile?.id : undefined,
+    ...(ssh?.connectTimeoutMs !== undefined && { connectTimeoutMs: ssh.connectTimeoutMs }),
+    ...(ssh?.keepaliveIntervalMs !== undefined && { keepaliveIntervalMs: ssh.keepaliveIntervalMs }),
+    ...(ssh?.terminalType !== undefined && { terminalType: ssh.terminalType }),
   };
 }
 export interface TerminalEvent {
@@ -87,7 +101,7 @@ export function readHostProfiles(): HostProfile[] {
     const ids = new Set<string>();
     for (const candidate of parsed.slice(0, 1000)) {
       try {
-        const profile = sanitizeProfile(candidate);
+        const profile = parseProfile(candidate, true);
         if (!ids.has(profile.id)) {
           profiles.push(profile);
           ids.add(profile.id);
@@ -102,6 +116,9 @@ export function readHostProfiles(): HostProfile[] {
   }
 }
 export function sanitizeProfile(value: unknown): HostProfile {
+  return parseProfile(value, false);
+}
+function parseProfile(value: unknown, recoverStoredOptions: boolean): HostProfile {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("无效的主机配置。");
   const p = value as Record<string, unknown>;
   const id = profileText(p.id);
@@ -115,7 +132,44 @@ export function sanitizeProfile(value: unknown): HostProfile {
   if (selected !== "ssh") {
     return { id, name: profileText(p.name, host), group: profileText(p.group, DEFAULT_HOST_GROUP), host, port, protocol: selected, username: "", authMethod: "none", keyPath: "" };
   }
-  return { id, name: profileText(p.name, host), group: profileText(p.group, "默认分组"), host, port, username: profileText(p.username, "root"), authMethod: hostAuthMethod(p.authMethod), keyPath: profileText(p.keyPath) };
+  const profile: HostProfile = { id, name: profileText(p.name, host), group: profileText(p.group, DEFAULT_HOST_GROUP), host, port, username: profileText(p.username, "root"), authMethod: hostAuthMethod(p.authMethod), keyPath: profileText(p.keyPath) };
+  // Reject invalid edits before saving. When reading old data, recover valid fields independently.
+  function invalid(message: string) {
+    if (!recoverStoredOptions) throw new Error(message);
+  }
+  if (p.environment !== undefined && p.environment !== "") {
+    const environment = sshEnvironments.find(value => value === p.environment);
+    if (environment) profile.environment = environment;
+    else invalid("请选择有效的环境标签。");
+  }
+  if (p.terminalType !== undefined && p.terminalType !== "") {
+    const terminalType = sshTerminalTypes.find(value => value === p.terminalType);
+    if (terminalType) profile.terminalType = terminalType;
+    else invalid("请选择有效的终端类型。");
+  }
+  if (p.note !== undefined) {
+    const note = typeof p.note === "string" ? p.note.replace(/\r\n?/g, "\n") : null;
+    if (note === null || note.length > 1000 || /\p{Cc}/u.test(note.replace(/[\t\n]/g, ""))) invalid("主机备注最多 1000 个字符，不能包含特殊控制字符。");
+    else if (note.trim()) profile.note = note;
+  }
+  if (p.sftpPath !== undefined && p.sftpPath !== "" && p.sftpPath !== ".") {
+    if (typeof p.sftpPath === "string" && p.sftpPath.startsWith("/") && p.sftpPath.length <= 4096 && !/\p{Cc}/u.test(p.sftpPath)) profile.sftpPath = p.sftpPath;
+    else invalid("SFTP 默认路径应为以 / 开头的绝对路径，留空使用主目录。");
+  }
+  const { connectTimeoutMs, keepaliveIntervalMs } = p;
+  if (connectTimeoutMs !== undefined && connectTimeoutMs !== "") {
+    if (typeof connectTimeoutMs === "number" && Number.isInteger(connectTimeoutMs) && connectTimeoutMs >= 1000 && connectTimeoutMs <= 120000) profile.connectTimeoutMs = connectTimeoutMs;
+    else invalid("连接超时应为 1000–120000 毫秒的整数。");
+  }
+  if (keepaliveIntervalMs !== undefined && keepaliveIntervalMs !== "") {
+    if (keepaliveIntervalMs === 0 || (typeof keepaliveIntervalMs === "number" && Number.isInteger(keepaliveIntervalMs) && keepaliveIntervalMs >= 1000 && keepaliveIntervalMs <= 300000)) profile.keepaliveIntervalMs = keepaliveIntervalMs;
+    else invalid("保活间隔应为 1000–300000 毫秒的整数，填 0 关闭。");
+  }
+  for (const key of ["monitorOnConnect", "newSession"] as const) {
+    if (p[key] === true) profile[key] = true;
+    else if (p[key] !== undefined && p[key] !== false) invalid("请选择有效的会话设置。");
+  }
+  return profile;
 }
 export function saveHostProfiles(profiles: HostProfile[]) {
   const clean = profiles.map(sanitizeProfile);
@@ -170,8 +224,11 @@ export function saveHostWorkspace(workspace: HostWorkspace): void {
   localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ version: 2, profiles, groups }));
 }
 
+function withoutLocalSettings({ note: _note, monitorOnConnect: _monitor, ...host }: HostProfile): HostProfile {
+  return { ...host, keyPath: "" };
+}
 export function hostWorkspaceForSync(): HostWorkspace {
-  const profiles = readHostProfiles().map((profile) => ({ ...profile, keyPath: "" }));
+  const profiles = readHostProfiles().map(withoutLocalSettings);
   return { profiles, groups: readHostGroups(profiles) };
 }
 
@@ -180,13 +237,13 @@ export function restoreSyncedHostWorkspace(value: HostWorkspace) {
   const profiles = new Map(local.map((host) => [host.id, host]));
   for (const raw of value.profiles.slice(0, 1000)) {
     try {
-      const host = sanitizeProfile(raw);
+      const host = withoutLocalSettings(sanitizeProfile(raw));
       const existing = profiles.get(host.id);
       if (existing && existing.host === host.host && existing.port === host.port && existing.username === host.username
           && existing.authMethod === host.authMethod && existing.protocol === host.protocol) {
         host.keyPath = existing.keyPath;
-      } else {
-        host.keyPath = "";
+        if (existing.note) host.note = existing.note;
+        if (existing.monitorOnConnect) host.monitorOnConnect = true;
       }
       profiles.set(host.id, host);
     } catch {

@@ -187,6 +187,30 @@ impl SshClient {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshConnectionTiming {
+    pub connect_timeout: Duration,
+    /// None keeps the shared default. A zero interval explicitly disables keepalives.
+    pub keepalive_interval: Option<Duration>,
+}
+
+// Database tunnel callers supply their existing whole-second timeout.
+impl From<u64> for SshConnectionTiming {
+    fn from(seconds: u64) -> Self {
+        Self { connect_timeout: Duration::from_secs(seconds), keepalive_interval: None }
+    }
+}
+
+impl SshConnectionTiming {
+    fn client_config(self) -> Config {
+        let mut config = ssh_client_config();
+        if let Some(interval) = self.keepalive_interval {
+            config.keepalive_interval = (!interval.is_zero()).then_some(interval);
+        }
+        config
+    }
+}
+
 fn ssh_client_config() -> Config {
     let mut preferred = Preferred::default();
     let mut kex = preferred.kex.into_owned();
@@ -373,14 +397,13 @@ async fn authenticate_keyboard_interactive(
     host: &str,
     port: u16,
     connect_timeout: Duration,
-    connect_timeout_secs: u64,
 ) -> Result<(), String> {
     let mut response = tokio::time::timeout(
         connect_timeout,
         session.authenticate_keyboard_interactive_start(ssh_user, None::<String>),
     )
     .await
-    .map_err(|_| format!("SSH keyboard-interactive auth timed out ({connect_timeout_secs}s)"))?
+    .map_err(|_| format!("SSH keyboard-interactive auth timed out ({connect_timeout:?})"))?
     .map_err(|e| format!("SSH keyboard-interactive auth failed: {e}"))?;
 
     loop {
@@ -401,7 +424,7 @@ async fn authenticate_keyboard_interactive(
                 response =
                     tokio::time::timeout(connect_timeout, session.authenticate_keyboard_interactive_respond(answers))
                         .await
-                        .map_err(|_| format!("SSH keyboard-interactive auth timed out ({connect_timeout_secs}s)"))?
+                        .map_err(|_| format!("SSH keyboard-interactive auth timed out ({connect_timeout:?})"))?
                         .map_err(|e| format!("SSH keyboard-interactive auth failed: {e}"))?;
             }
         }
@@ -451,12 +474,13 @@ pub async fn connect_and_authenticate(
     ssh_agent_sock_path: &str,
     ssh_agent_key_fingerprint: &str,
     auth_method: &str,
-    connect_timeout_secs: u64,
+    timing: impl Into<SshConnectionTiming>,
     known_hosts_path: &Path,
     proxy_command: &str,
 ) -> Result<Handle<SshClient>, String> {
-    let config = Arc::new(ssh_client_config());
-    let connect_timeout = Duration::from_secs(connect_timeout_secs);
+    let timing = timing.into();
+    let config = Arc::new(timing.client_config());
+    let connect_timeout = timing.connect_timeout;
 
     // Verify the logical SSH server identity against known_hosts before sending
     // credentials. For forwarded hops this identity intentionally differs from
@@ -511,7 +535,7 @@ pub async fn connect_and_authenticate(
     let mut attempt = PendingSshAuthentication(Some(loop {
         tokio::select! {
             res = &mut connect_fut => break res.map_err(|e| format!("SSH connection failed: {e}"))?,
-            _ = &mut sleep => return Err(format!("SSH connection timed out ({connect_timeout_secs}s)")),
+            _ = &mut sleep => return Err(format!("SSH connection timed out ({connect_timeout:?})")),
             Some(prompt_started_at) = started_rx.recv(), if !extended => {
                 extended = true;
                 if let Some(prompt_deadline) = tofu_prompt_deadline(network_deadline, prompt_started_at) {
@@ -527,7 +551,7 @@ pub async fn connect_and_authenticate(
     // SSH probe used to discover the auth methods the server supports.
     let none_res = tokio::time::timeout(connect_timeout, session.authenticate_none(ssh_user))
         .await
-        .map_err(|_| format!("SSH auth probe timed out ({connect_timeout_secs}s)"))?
+        .map_err(|_| format!("SSH auth probe timed out ({connect_timeout:?})"))?
         .map_err(|e| format!("SSH auth probe failed: {e}"))?;
     if none_res.success() {
         return Ok(attempt.finish());
@@ -543,9 +567,7 @@ pub async fn connect_and_authenticate(
         if !auth_result_offers_keyboard_interactive(&none_res) {
             return Err("SSH authentication failed: server does not offer keyboard-interactive authentication".into());
         }
-        authenticate_keyboard_interactive(
-            session, ssh_user, host_key_host, host_key_port, connect_timeout, connect_timeout_secs,
-        ).await?;
+        authenticate_keyboard_interactive(session, ssh_user, host_key_host, host_key_port, connect_timeout).await?;
         return Ok(attempt.finish());
     }
 
@@ -579,7 +601,7 @@ pub async fn connect_and_authenticate(
                 ),
             )
             .await
-            .map_err(|_| format!("SSH key auth timed out ({connect_timeout_secs}s)"))?
+            .map_err(|_| format!("SSH key auth timed out ({connect_timeout:?})"))?
             .map_err(|e| format!("SSH key auth failed: {e}"))?;
 
             match auth_res {
@@ -592,7 +614,6 @@ pub async fn connect_and_authenticate(
                             host_key_host,
                             host_key_port,
                             connect_timeout,
-                            connect_timeout_secs,
                         )
                         .await?;
                         return Ok(attempt.finish());
@@ -619,7 +640,7 @@ pub async fn connect_and_authenticate(
         if try_password && !ssh_password.is_empty() {
             let auth_res = tokio::time::timeout(connect_timeout, session.authenticate_password(ssh_user, ssh_password))
                 .await
-                .map_err(|_| format!("SSH password auth timed out ({connect_timeout_secs}s)"))?
+                .map_err(|_| format!("SSH password auth timed out ({connect_timeout:?})"))?
                 .map_err(|e| format!("SSH password auth failed: {e}"))?;
             match auth_res {
                 AuthResult::Success => return Ok(attempt.finish()),
@@ -631,7 +652,6 @@ pub async fn connect_and_authenticate(
                             host_key_host,
                             host_key_port,
                             connect_timeout,
-                            connect_timeout_secs,
                         )
                         .await?;
                         return Ok(attempt.finish());
@@ -673,18 +693,10 @@ pub async fn connect_and_authenticate(
             ),
         )
         .await
-        .map_err(|_| format!("SSH key auth timed out ({connect_timeout_secs}s)"))?
+        .map_err(|_| format!("SSH key auth timed out ({connect_timeout:?})"))?
         .map_err(|e| format!("SSH key auth failed: {e}"))?;
         if auth_result_offers_keyboard_interactive(&auth_res) {
-            authenticate_keyboard_interactive(
-                session,
-                ssh_user,
-                host_key_host,
-                host_key_port,
-                connect_timeout,
-                connect_timeout_secs,
-            )
-            .await?;
+            authenticate_keyboard_interactive(session, ssh_user, host_key_host, host_key_port, connect_timeout).await?;
         } else if let AuthResult::Failure { remaining_methods, partial_success } = &auth_res {
             // Keep the structured detail russh returned, exactly like the
             // "key+password" branch above already does. Discarding it left the
@@ -700,18 +712,10 @@ pub async fn connect_and_authenticate(
     } else if try_password {
         let auth_res = tokio::time::timeout(connect_timeout, session.authenticate_password(ssh_user, ssh_password))
             .await
-            .map_err(|_| format!("SSH password auth timed out ({connect_timeout_secs}s)"))?
+            .map_err(|_| format!("SSH password auth timed out ({connect_timeout:?})"))?
             .map_err(|e| format!("SSH password auth failed: {e}"))?;
         if auth_result_offers_keyboard_interactive(&auth_res) {
-            authenticate_keyboard_interactive(
-                session,
-                ssh_user,
-                host_key_host,
-                host_key_port,
-                connect_timeout,
-                connect_timeout_secs,
-            )
-            .await?;
+            authenticate_keyboard_interactive(session, ssh_user, host_key_host, host_key_port, connect_timeout).await?;
         } else if let AuthResult::Failure { remaining_methods, partial_success } = &auth_res {
             return Err(describe_terminal_auth_failure(
                 "password authentication",
@@ -732,28 +736,13 @@ pub async fn connect_and_authenticate(
         {
             Ok(AgentAuthenticationOutcome::Success) => {}
             Ok(AgentAuthenticationOutcome::KeyboardInteractiveRequired) => {
-                authenticate_keyboard_interactive(
-                    session,
-                    ssh_user,
-                    host_key_host,
-                    host_key_port,
-                    connect_timeout,
-                    connect_timeout_secs,
-                )
-                .await?;
+                authenticate_keyboard_interactive(session, ssh_user, host_key_host, host_key_port, connect_timeout)
+                    .await?;
             }
             Err(agent_err) => return Err(agent_err),
         }
     } else if auth_result_offers_keyboard_interactive(&none_res) {
-        authenticate_keyboard_interactive(
-            session,
-            ssh_user,
-            host_key_host,
-            host_key_port,
-            connect_timeout,
-            connect_timeout_secs,
-        )
-        .await?;
+        authenticate_keyboard_interactive(session, ssh_user, host_key_host, host_key_port, connect_timeout).await?;
     } else {
         return Err(
             "SSH authentication failed: \"none\" was rejected and no password, key, or ssh-agent is configured"
@@ -2768,6 +2757,18 @@ mod tests {
         tunnel.connect_timeout_secs = 0;
 
         assert_eq!(effective_hop_timeout(&tunnel), default_ssh_connect_timeout_secs());
+    }
+
+    #[test]
+    fn ssh_keepalive_defaults_can_be_overridden_per_connection() {
+        let mut timing = super::SshConnectionTiming::from(20);
+        assert_eq!(timing.connect_timeout, Duration::from_secs(20));
+        assert_eq!(timing.client_config().keepalive_interval, Some(Duration::from_secs(30)));
+        timing.keepalive_interval = Some(Duration::from_millis(5_123));
+        assert_eq!(timing.client_config().keepalive_interval, Some(Duration::from_millis(5_123)));
+        timing.keepalive_interval = Some(Duration::ZERO);
+        assert_eq!(timing.client_config().keepalive_interval, None);
+        assert_eq!(ssh_client_config().keepalive_interval, Some(Duration::from_secs(30)));
     }
 
     #[test]

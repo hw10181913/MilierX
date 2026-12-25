@@ -33,7 +33,32 @@ export const terminalPresets = {
 } satisfies Record<string, { label: string; theme: TerminalTheme }>;
 
 type PresetName = keyof typeof terminalPresets;
-export type TerminalAppearance = { preset: PresetName | "custom"; theme: TerminalTheme; customTheme?: TerminalTheme };
+export const terminalFonts = {
+  "Cascadia Code": '"Cascadia Code", "Consolas", monospace',
+  Consolas: '"Consolas", monospace',
+  "JetBrains Mono": '"JetBrains Mono", "Consolas", monospace',
+  "Fira Code": '"Fira Code", "Consolas", monospace',
+  "Courier New": '"Courier New", monospace',
+  "系统等宽字体": "monospace",
+};
+export interface TerminalDisplay {
+  fontFamily: string;
+  fontSize: number;
+  cursorBlink: boolean;
+  scrollback: number;
+}
+export const defaultTerminalDisplay: TerminalDisplay = {
+  fontFamily: terminalFonts["Cascadia Code"], fontSize: 14, cursorBlink: true, scrollback: 10000,
+};
+export const displayLimits = {
+  fontSize: { min: 8, max: 40 },
+  scrollback: { min: 0, max: 100000 },
+};
+export function validDisplayNumber(key: keyof typeof displayLimits, value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= displayLimits[key].min && value <= displayLimits[key].max;
+}
+
+export type TerminalAppearance = { preset: PresetName | "custom"; theme: TerminalTheme; customTheme?: TerminalTheme; display: TerminalDisplay };
 export const terminalColorKeys = Object.keys(terminalColorLabels) as (keyof TerminalTheme)[];
 const storageKey = "milierx.terminal-appearance.v1";
 
@@ -47,18 +72,29 @@ function normalizeTheme(value: unknown): TerminalTheme | undefined {
   return theme;
 }
 
+function normalizeDisplay(value: unknown): TerminalDisplay {
+  const display = { ...defaultTerminalDisplay };
+  if (!value || typeof value !== "object") return display;
+  if ("fontFamily" in value && typeof value.fontFamily === "string" && Object.values(terminalFonts).includes(value.fontFamily)) display.fontFamily = value.fontFamily;
+  if ("fontSize" in value && validDisplayNumber("fontSize", value.fontSize)) display.fontSize = value.fontSize;
+  if ("cursorBlink" in value && typeof value.cursorBlink === "boolean") display.cursorBlink = value.cursorBlink;
+  if ("scrollback" in value && validDisplayNumber("scrollback", value.scrollback)) display.scrollback = value.scrollback;
+  return display;
+}
+
 function normalizeAppearance(value: unknown): TerminalAppearance {
+  const display = normalizeDisplay(value && typeof value === "object" && "display" in value ? value.display : undefined);
   if (value && typeof value === "object" && "preset" in value) {
     const preset = Object.keys(terminalPresets).find((name) => name === value.preset) as PresetName | undefined;
     if (preset) {
       const customTheme = "customTheme" in value ? normalizeTheme(value.customTheme) : undefined;
-      return { preset, theme: { ...terminalPresets[preset].theme }, customTheme };
+      return { preset, theme: { ...terminalPresets[preset].theme }, customTheme, display };
     }
     if (value.preset === "custom" && "theme" in value) {
-      return { preset: "custom", theme: normalizeTheme(value.theme) ?? { ...defaultTheme } };
+      return { preset: "custom", theme: normalizeTheme(value.theme) ?? { ...defaultTheme }, display };
     }
   }
-  return { preset: "milierx", theme: { ...defaultTheme } };
+  return { preset: "milierx", theme: { ...defaultTheme }, display };
 }
 
 export function readTerminalAppearance(): TerminalAppearance {
@@ -66,8 +102,8 @@ export function readTerminalAppearance(): TerminalAppearance {
   catch { return normalizeAppearance(null); }
 }
 
-export function saveTerminalAppearance(value: TerminalAppearance): TerminalAppearance {
-  const normalized = normalizeAppearance(value);
+export function saveTerminalAppearance(value: Omit<TerminalAppearance, "display"> & { display?: TerminalDisplay }): TerminalAppearance {
+  const normalized = normalizeAppearance({ ...value, display: value.display ?? readTerminalAppearance().display });
   localStorage.setItem(storageKey, JSON.stringify(normalized));
   return normalized;
 }

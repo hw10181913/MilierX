@@ -12,6 +12,7 @@ pub mod connection;
 pub mod remote_workspace;
 pub mod remote_credentials;
 pub mod remote_desktop;
+pub mod remote_tcp;
 #[allow(dead_code, unused_imports)]
 mod connection_secrets;
 pub mod csv_export;

@@ -28,6 +28,8 @@ import McpSqlApprovalDialog from "@/components/mcp/McpSqlApprovalDialog.vue";
 import DetachedTabHeader from "@/components/layout/DetachedTabHeader.vue";
 import WelcomeScreen from "@/components/layout/WelcomeScreen.vue";
 import TerminalWorkbench from "@/components/remote/TerminalWorkbench.vue";
+import type { LibraryKind } from "@/lib/remote/terminalLibrary";
+const terminalLibrary = ref<LibraryKind>();
 const terminalWorkbenchRef = ref<InstanceType<typeof TerminalWorkbench> | null>(null);
 const terminalSettings = ref<{ tab: string; requestId: number } | null>(null);
 let terminalSettingsRequestId = 0;
@@ -6045,6 +6047,7 @@ watch(milierxSurface, (surface) => {
           :has-sql-file-connections="hasSqlFileConnections"
           :immediate-syncing="immediateSyncing"
           :show-logout="!isDesktop && needsAuth"
+          v-model:library="terminalLibrary"
           @new-connection="toolbarNewConnection"
           @expand-sidebar="setSidebarOpen(true)"
           @new-query="toolbarNewQuery"
@@ -6084,6 +6087,7 @@ watch(milierxSurface, (surface) => {
         <TerminalWorkbench
           v-if="!isDetachedWindowContext"
           ref="terminalWorkbenchRef"
+          v-model:library="terminalLibrary"
           id="terminal-workbench"
           v-show="milierxSurface === 'remote'"
           :active="milierxSurface === 'remote' && !terminalSettings"
