@@ -5,12 +5,13 @@ import { AlertTriangle, CheckCircle2, ChevronDown, Download, Loader2, RefreshCw,
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getAppVersion, type UpdateInfo } from "@/lib/backend/api";
-import type { AgentDriverInfo, McpServerStatus } from "@/lib/backend/tauri";
+import type { AgentDriverInfo, McpServerStatus, UpdateDownloadProgress } from "@/lib/backend/tauri";
 import type { JdbcPluginStatus } from "@/types/database";
 import { pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
 import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isUpdatePreviewMockEnabled } from "@/lib/updates/updatePreviewMock";
+import AppDownloadRoutePicker from "./AppDownloadRoutePicker.vue";
 import { canDownloadAndInstallUpdate, deriveAppUpdateStatus, isNewerRemoteVersion } from "@/composables/useAppUpdater";
 import type { ComponentUpdateCategory } from "@/composables/useComponentUpdates";
 import { currentLocale } from "@/i18n";
@@ -30,6 +31,7 @@ const props = withDefaults(
     updateCheckMessage: string;
     isDownloadingUpdate: boolean;
     downloadProgress: number | null;
+    downloadRoute?: UpdateDownloadProgress["route"];
     downloadVersion?: string;
     updateDownloaded: boolean;
     updateDownloadedVersion?: string;
@@ -452,6 +454,13 @@ watch(
                 </template>
                 <template v-else>{{ updateCheckMessage || t("updates.upToDate", { version: displayAppVersion(updateInfo?.current_version || "") }) }}</template>
               </p>
+              <AppDownloadRoutePicker
+                v-if="open && isDesktop && canCheckAppUpdates && !updateInfo?.manual_update_only"
+                :key="changelogLang"
+                :is-downloading-update="isDownloadingUpdate"
+                :is-installing-update="isInstallingUpdate"
+                :download-route="downloadRoute"
+              />
               <div
                 v-if="updateInfo?.update_available && updateInfo.release_notes"
                 class="max-h-64 overflow-auto rounded-md border bg-muted/30 p-3 text-xs [&_h1]:mb-1 [&_h1]:text-sm [&_h1]:font-semibold [&_h2]:mb-1 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:text-xs [&_h3]:font-semibold [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_li]:my-0.5 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[11px] [&_a]:text-primary [&_a]:underline"

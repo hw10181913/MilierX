@@ -1,4 +1,5 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
+import { shouldAccelerateAppDownload } from "@/lib/updates/appDownloadRoute";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -1039,6 +1040,10 @@ export async function loadMagpieAiConfigs(): Promise<CcSwitchImportResult> {
 
 export async function loadAiConfig(): Promise<AiConfig | null> {
   return invoke("load_ai_config");
+}
+
+export async function supportsDuckDbWorker(): Promise<boolean> {
+  return invoke("supports_duckdb_worker");
 }
 
 export async function loadDesktopSettings(): Promise<DesktopSettings> {
@@ -3940,6 +3945,7 @@ export interface UpdateDownloadProgress {
   version: string;
   downloaded: number;
   total: number | null;
+  route?: "direct" | "mirror" | "mixed" | "probing";
 }
 
 export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
@@ -4015,7 +4021,7 @@ export async function getSystemProxyUrl(): Promise<string | null> {
 }
 
 export async function downloadUpdate(_source: UpdateDownloadSource, latestVersion: string, attemptId: string, _releaseNotes?: string, channel: UpdateChannel = "stable", releaseTag?: string): Promise<DownloadedUpdate> {
-  return invoke("download_update", { channel, latestVersion, attemptId, releaseTag });
+  return invoke("download_update", { channel, latestVersion, attemptId, releaseTag, accelerate: shouldAccelerateAppDownload() });
 }
 
 export async function cancelUpdateDownload(attemptId: string): Promise<void> {

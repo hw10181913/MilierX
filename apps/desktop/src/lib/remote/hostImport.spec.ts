@@ -75,4 +75,23 @@ describe("terminal session imports", () => {
     expect(() => parseHostImport('[{"host":', "xterminal", "ssh", "团队")).toThrow("JSON 格式有误");
     expect(() => parseHostImport("a".repeat(maxImportBytes + 1), "xterminal", "ssh", "团队")).toThrow("1 MB");
   });
+
+  it.each([
+    ["operator", "OFFICE\\operator"], ["LAB\\operator", "LAB\\operator"], ["user@example.test", "user@example.test"], ["", ""],
+  ])("preserves RDP login %s and ignores saved credentials and unrelated fields", (user, expected) => {
+    const input = ["full address:s:desktop.example.test", "domain:s:OFFICE", "username:s:" + user, "password 51:b:ignored", "gatewayusername:s:ignored"].join("\r\n");
+    const result = parseHostImport(input, "rdp", "ssh", "团队");
+    expect(result.profiles).toMatchObject([{ protocol: "rdp", username: expected, authMethod: "password", keyPath: "" }]);
+    expect(result.sshPasswords.size).toBe(0);
+    expect(JSON.stringify(result.profiles)).not.toContain("ignored");
+  });
+
+  it("keeps different VNC logins separately without treating their passwords as SSH passwords", () => {
+    const input = JSON.stringify(["alice", "bob", "alice", ""].map(username => ({ host: "viewer.example.test", username, protocol: "vnc", password: "ignored" })));
+    const result = parseHostImport(input, "xterminal", "ssh", "团队");
+    const plan = planHostImport([], result, true);
+    expect(plan.additions.map(profile => profile.username)).toEqual(["alice", "bob", ""]);
+    expect(plan.passwords.size).toBe(0);
+    expect(JSON.stringify(result.profiles)).not.toContain("ignored");
+  });
 });

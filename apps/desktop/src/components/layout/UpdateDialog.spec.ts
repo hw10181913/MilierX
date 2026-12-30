@@ -4,6 +4,8 @@ import { createApp, defineComponent, h, nextTick, reactive, type App } from "vue
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import UpdateDialog from "@/components/layout/UpdateDialog.vue";
+import AppDownloadRoutePicker from "@/components/layout/AppDownloadRoutePicker.vue";
+import { readAppDownloadMode } from "@/lib/updates/appDownloadRoute";
 
 const runtimeState = vi.hoisted(() => ({ tauri: true }));
 
@@ -166,6 +168,7 @@ beforeEach(() => {
 
 afterEach(() => {
   runtimeState.tauri = true;
+  localStorage.removeItem("milierx.app-download-route.v1");
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.innerHTML = "";
 });
@@ -195,8 +198,88 @@ describe("UpdateDialog web runtime", () => {
     expect(document.body.textContent).toContain("Docker users should run");
     expect(document.body.textContent).toContain("docker compose pull && docker compose up -d");
     expect(buttonWithText("Open Release")).toBeDefined();
+    expect(document.querySelector("#app-download-mode")).toBeNull();
     expect(downloadButton()).toBeUndefined();
     expect(installDownloadedButton()).toBeUndefined();
+  });
+});
+
+describe("UpdateDialog app download route", () => {
+  it("shares the route with settings without conflicting form IDs and rereads it on reopen", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const settings = createApp(AppDownloadRoutePicker, { idPrefix: "settings" });
+    mountedApps.push(settings);
+    settings.use(i18n).mount(container);
+    const preference = container.querySelector<HTMLSelectElement>("#settings-app-download-mode")!;
+    expect(container.querySelector("label")?.htmlFor).toBe(preference.id);
+    expect(preference.getAttribute("aria-describedby")).toBe("settings-app-download-route-hint");
+    expect(container.querySelector("#settings-app-download-route-hint")).toBeTruthy();
+    preference.value = "accelerated";
+    preference.dispatchEvent(new Event("change"));
+    const { state } = await mountDialog(0, {}, undefined, { canCheckAppUpdates: true });
+    const center = () => document.querySelector<HTMLSelectElement>("#app-download-mode")!;
+    expect(center().value).toBe("accelerated");
+    expect(document.querySelectorAll("#app-download-route-hint")).toHaveLength(1);
+    center().value = "direct";
+    center().dispatchEvent(new Event("change"));
+    await flushDialog();
+    expect(preference.value).toBe("direct");
+    expect(readAppDownloadMode()).toBe("direct");
+    preference.value = "auto";
+    preference.dispatchEvent(new Event("change"));
+    await flushDialog();
+    expect(center().value).toBe("auto");
+    state.open = false;
+    await flushDialog();
+    localStorage.setItem("milierx.app-download-route.v1", "direct");
+    state.open = true;
+    await flushDialog();
+    expect(center().value).toBe("direct");
+  });
+
+  it("persists the local route and identifies the running transfer independently of the preference", async () => {
+    const { state } = await mountDialog(0, {}, undefined, { canCheckAppUpdates: true, downloadRoute: "mirror" });
+    const select = document.querySelector<HTMLSelectElement>("#app-download-mode")!;
+    expect(select.value).toBe("auto");
+    expect(document.body.textContent).toContain("third-party mirror gh-proxy.com");
+    select.value = "accelerated";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushDialog();
+    expect(readAppDownloadMode()).toBe("accelerated");
+    state.isDownloadingUpdate = true;
+    await flushDialog();
+    expect(select.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Downloading from a mirror");
+    state.isDownloadingUpdate = false;
+    await flushDialog();
+    expect(select.disabled).toBe(false);
+    expect(document.body.textContent).not.toContain("Downloading from a mirror");
+  });
+
+  it("retains the prior choice when device storage cannot be written", async () => {
+    await mountDialog(0, {}, undefined, { canCheckAppUpdates: true });
+    const select = document.querySelector<HTMLSelectElement>("#app-download-mode")!;
+    const write = vi.spyOn(window.localStorage, "setItem").mockImplementationOnce(() => {
+      throw new Error("Storage unavailable");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      select.value = "direct";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushDialog();
+      expect(select.value).toBe("auto");
+      expect(readAppDownloadMode()).toBe("auto");
+      expect(document.body.textContent).toContain("Could not save this route.");
+    } finally {
+      write.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("hides the selector when this platform only supports manual updates", async () => {
+    await mountDialog(0, { manualUpdateOnly: true }, undefined, { canCheckAppUpdates: true });
+    expect(document.querySelector("#app-download-mode")).toBeNull();
   });
 });
 

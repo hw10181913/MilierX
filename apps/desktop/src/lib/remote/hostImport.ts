@@ -76,11 +76,14 @@ function xshellRow(content: string): Fields {
 function rdpRow(content: string): Fields {
   const fields: Fields = Object.create(null);
   for (const line of content.split(/\r?\n/)) {
-    const option = /^(full address:s|server port:i):(.*)$/i.exec(line.trim());
+    const option = /^(full address:s|server port:i|username:s|domain:s):(.*)$/i.exec(line.trim());
     if (option) fields[option[1]!.toLowerCase()] = option[2];
   }
   const address = endpoint(fields["full address:s"]);
-  return { host: address.host, port: address.port ?? fields["server port:i"], protocol: "rdp" };
+  const user = text(fields["username:s"]);
+  const domain = text(fields["domain:s"]);
+  const username = user && domain && !/[\\@]/.test(user) ? `${domain}\\${user}` : user;
+  return { host: address.host, port: address.port ?? fields["server port:i"], protocol: "rdp", username };
 }
 
 function importProfile(value: unknown, fallback: HostProtocol, group: string, name: string) {

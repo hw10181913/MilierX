@@ -406,6 +406,17 @@ describe("TableStructureEditor header column selection", () => {
 });
 
 describe("TableStructureEditor column selection copy shortcuts", () => {
+  it("does not apply structure changes or consume shortcuts in a background workbench", async () => {
+    const root = await mountEditor(draftWithColumns(defaultSeed()));
+    root.setAttribute("inert", "");
+    for (const key of ["a", "s", "f", "n"]) {
+      expect(dispatchShortcut(document.body, key).defaultPrevented).toBe(false);
+    }
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    root.removeAttribute("inert");
+    expect(dispatchShortcut(document.body, "a").defaultPrevented).toBe(true);
+  });
+
   it("selects every copyable column on Cmd+A outside editable targets", async () => {
     const root = await mountEditor(draftWithColumns(defaultSeed()));
 

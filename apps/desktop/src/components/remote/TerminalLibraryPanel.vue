@@ -231,10 +231,10 @@ defineExpose({ focusSearch });
 </script>
 
 <template>
-  <aside class="library flex min-h-0 min-w-0 flex-col border-r bg-background text-xs" :aria-label="title"
+  <aside class="library flex min-h-0 min-w-0 flex-col border-r bg-background text-xs" :aria-label="title" :data-kind="kind"
     @keydown.ctrl.f.exact.stop.prevent="focusSearch" @keydown.meta.f.exact.stop.prevent="focusSearch">
     <header class="flex h-10 shrink-0 items-center gap-1 border-b bg-muted/25 px-2">
-      <component :is="command ? SquareTerminal : NotebookPen" class="mx-1 size-4 text-emerald-700 dark:text-emerald-400" />
+      <component :is="command ? SquareTerminal : NotebookPen" class="mx-1 size-4" />
       <h2 class="mr-auto text-[13px] font-semibold">{{ title }}</h2>
       <button v-if="!narrow" type="button" class="tool" :title="(expanded ? '还原' : '放大') + title" :aria-label="(expanded ? '还原' : '放大') + title" @click="emit('expand')">
         <Minimize v-if="expanded" /><Maximize v-else />
@@ -341,7 +341,12 @@ defineExpose({ focusSearch });
 .tool :deep(svg) { @apply size-4; }
 .library button:focus-visible { @apply rounded-md outline-2 -outline-offset-2 outline-emerald-600; }
 .row:hover, .row:focus-within, .row.highlighted { @apply bg-muted/70; }
-.row.current, .tool[aria-pressed=true] { @apply bg-emerald-600/10 text-emerald-800 dark:text-emerald-400; }
+.library { --library-color: var(--twb-purple); }
+.library[data-kind=command] { --library-color: var(--twb-blue); }
+.library > header, .row.current, .tool[aria-pressed=true] {
+  color: var(--library-color);
+  background: color-mix(in srgb, var(--library-color) 9%, var(--background));
+}
 .more { @apply size-6; }
 .more :deep(svg) { @apply size-3.5; }
 .guide { width: 10px; height: 100%; border-left: 1px solid var(--border); margin-left: -8px; flex-shrink: 0; }

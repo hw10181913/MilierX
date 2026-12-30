@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { MILIERX_REPOSITORY_URL } from "@/lib/app/projectLinks";
+import AppDownloadRoutePicker from "@/components/layout/AppDownloadRoutePicker.vue";
+import TerminalPreferencesPanel from "@/components/remote/TerminalPreferencesPanel.vue";
+import { settingsGroups, terminalSearchDefinitions, terminalShortcutLabel, terminalShortcuts } from "@/lib/settings/settingsNavigation";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
@@ -230,6 +234,7 @@ import {
   webdavSyncSecretsStatus,
   webdavSyncTest,
   relaunchApp,
+  supportsDuckDbWorker,
   webdavSyncUpload,
   forgetS3SavedSecret,
   s3SecretStatus,
@@ -467,7 +472,7 @@ import {
   writeS3BackupSelection,
   writeS3LastUploadAt,
 } from "@/lib/s3/s3AutoUploadConfig";
-import { apiUrl, webPath } from "@/lib/common/webPath";
+import { apiUrl } from "@/lib/common/webPath";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
 import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
@@ -614,6 +619,8 @@ const appCornerStyleOptions = computed(() => [
 const props = defineProps<{
   open?: boolean;
   variant?: "dialog" | "page";
+  workspace?: "database" | "terminal";
+  background?: boolean;
   initialTab?: string;
   initialSection?: string;
   navigationRequestId?: number;
@@ -629,6 +636,7 @@ const props = defineProps<{
   mcpUpdateAvailable?: boolean;
   pluginUpdateCount?: number;
 }>();
+const terminalSettings = computed(() => props.workspace === "terminal");
 
 const emit = defineEmits<{
   "update:open": [value: boolean];
@@ -947,7 +955,7 @@ const editDebugLoggingEnabled = ref(settingsStore.desktopSettings.debug_logging_
 const editMetadataCacheMaxMemoryMb = ref(settingsStore.desktopSettings.metadata_cache_max_memory_mb);
 const editDuckDbWorkerProcessIsolation = ref(settingsStore.desktopSettings.duckdb_worker_process_isolation);
 const editDuckDbWorkerMaxProcesses = ref(settingsStore.desktopSettings.duckdb_worker_max_processes);
-const startupDuckDbWorkerProcessIsolation = ref(settingsStore.desktopSettings.duckdb_worker_process_isolation);
+const duckDbWorkerAvailable = ref(false);
 const startupDuckDbWorkerMaxProcesses = ref(settingsStore.desktopSettings.duckdb_worker_max_processes);
 const duckDbWorkerStartupCaptured = ref(false);
 const duckDbRestarting = ref(false);
@@ -1745,7 +1753,7 @@ const sqlShortcutFormLabelError = ref("");
 const sqlShortcutPreviewDatabaseType = ref<DatabaseType>("mysql");
 const sqlShortcutDatabaseTypesOpen = ref(false);
 const editingSqlShortcutInputId = ref<string | null>(null);
-const iconThemeBlackDescriptionText = computed(() => (isMacOS() ? t("settings.iconThemeBlackDescriptionMac") : t("settings.iconThemeBlackDescription")));
+
 const layoutDescTruncated = {
   separated: ref<boolean>(false),
   classic: ref<boolean>(false),
@@ -2741,6 +2749,20 @@ function applyEditorSettingsKeysToRefs(draft: EditorSettingsDraft, keys: readonl
     editSqlSemanticDiagnosticsEnabled.value = editSqlSemanticDiagnosticsMode.value !== "disabled";
   }
 }
+// A background workspace or a late settings load can change the shared store
+// while the user is editing. Only refresh fields that still match the old value.
+function syncDesktopDraft(current: DesktopSettings, previous?: DesktopSettings) {
+  if (!previous || editShowTrayIcon.value === previous.show_tray_icon) editShowTrayIcon.value = current.show_tray_icon;
+  if (!previous || editQuitOnClose.value === previous.quit_on_close) editQuitOnClose.value = current.quit_on_close;
+  if (!previous || editIconTheme.value === previous.icon_theme) editIconTheme.value = current.icon_theme;
+  if (!previous || editDebugLoggingEnabled.value === previous.debug_logging_enabled) editDebugLoggingEnabled.value = current.debug_logging_enabled;
+  if (!previous || editLinuxFloatingFrameEnabled.value === (previous.linux_floating_frame_enabled ?? true)) editLinuxFloatingFrameEnabled.value = current.linux_floating_frame_enabled ?? true;
+  if (!previous || editMetadataCacheMaxMemoryMb.value === previous.metadata_cache_max_memory_mb) editMetadataCacheMaxMemoryMb.value = current.metadata_cache_max_memory_mb;
+  if (!previous || editDuckDbWorkerProcessIsolation.value === previous.duckdb_worker_process_isolation) editDuckDbWorkerProcessIsolation.value = current.duckdb_worker_process_isolation;
+  if (!previous || editDuckDbWorkerMaxProcesses.value === previous.duckdb_worker_max_processes) editDuckDbWorkerMaxProcesses.value = current.duckdb_worker_max_processes;
+  if (!previous || editSidebarTablePageSize.value === (previous.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE)) editSidebarTablePageSize.value = current.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
+}
+
 // Sync from store when dialog opens
 watch(
   () => settingsVisible.value,
@@ -2749,14 +2771,7 @@ watch(
       syncEditorSettingsDraftFromStore();
       void historyRetention.load();
       void mcpHistoryRetention.load();
-      editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
-      editLinuxFloatingFrameEnabled.value = settingsStore.desktopSettings.linux_floating_frame_enabled ?? true;
-      editQuitOnClose.value = settingsStore.desktopSettings.quit_on_close;
-      editIconTheme.value = settingsStore.desktopSettings.icon_theme;
-      editDebugLoggingEnabled.value = settingsStore.desktopSettings.debug_logging_enabled;
-      editMetadataCacheMaxMemoryMb.value = settingsStore.desktopSettings.metadata_cache_max_memory_mb;
-      editDuckDbWorkerProcessIsolation.value = settingsStore.desktopSettings.duckdb_worker_process_isolation;
-      editSidebarTablePageSize.value = settingsStore.desktopSettings.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
+      syncDesktopDraft(settingsStore.desktopSettings);
     } else {
       historyRetention.discard();
       mcpHistoryRetention.discard();
@@ -2766,6 +2781,15 @@ watch(
     }
   },
   { immediate: true },
+);
+
+// The database settings tab stays mounted behind the terminal. Follow changes
+// saved there without overwriting a pending edit in the database tab.
+watch(
+  () => settingsStore.desktopSettings,
+  (current, previous) => {
+    if (props.background) syncDesktopDraft(current, previous);
+  },
 );
 
 watch(
@@ -2855,30 +2879,33 @@ function shortcutReverseHint(definition: ShortcutDefinition): string {
   return reverse ? formatShortcutPill(reverse) : "";
 }
 
+const workspaceShortcuts = computed(() => terminalSettings.value
+  ? SHORTCUT_DEFINITIONS.filter(definition => terminalShortcuts.has(definition.id))
+  : SHORTCUT_DEFINITIONS);
+
+function shortcutLabel(definition: ShortcutDefinition) {
+  return t(terminalSettings.value ? terminalShortcutLabel(definition.id, definition.labelKey) : definition.labelKey);
+}
 const filteredShortcutDefinitions = computed(() => {
   const query = shortcutSearchQuery.value.trim().toLowerCase();
-  if (!query) return SHORTCUT_DEFINITIONS;
+  if (!query) return workspaceShortcuts.value;
   // #11632：组合键单独按“去空白”形式比较，用户写 Ctrl+T / Ctrl + T / ⌘T 都能命中。
   // ID、功能名、作用域仍按原文匹配——把 query 整体去空白会让 "new query" 这类多词标签失配。
   const shortcutQuery = normalizeShortcutSearch(shortcutSearchQuery.value);
-  return SHORTCUT_DEFINITIONS.filter((definition) => {
+  return workspaceShortcuts.value.filter((definition) => {
     const scope = t(shortcutScopeLabelKey(definition.scope));
     const shortcut = formatShortcutPill(editShortcuts.value[definition.id]);
     if (normalizeShortcutSearch(shortcut).includes(shortcutQuery)) return true;
     const reverseShortcut = shortcutReverseHint(definition);
     if (reverseShortcut && normalizeShortcutSearch(reverseShortcut).includes(shortcutQuery)) return true;
-    return [definition.id, t(definition.labelKey), scope].some((value) => value.toLowerCase().includes(query));
+    return [definition.id, shortcutLabel(definition), scope].some((value) => value.toLowerCase().includes(query));
   });
 });
 
-// 搜索时顶部徽章与组头摘要要和列表同口径：冲突判定仍全局（上面两个 find* 的
-// 输入不变），展示层只统计“可见行或其冲突对方”参与的冲突，清空搜索即恢复
-// 全局。应用门禁（页脚“冲突阻止应用”与 Apply 禁用）刻意保持全局口径，不随
-// 搜索缩小——保存约束与当前视图无关。
-const shortcutSearchActive = computed(() => shortcutSearchQuery.value.trim().length > 0);
+// 徽章只统计当前工作台可见的快捷键及其冲突对方，保存仍校验全部快捷键。
 const visibleShortcutIds = computed(() => new Set(filteredShortcutDefinitions.value.map((definition) => definition.id)));
-const visibleShortcutConflictMap = computed(() => (shortcutSearchActive.value ? filterShortcutConflictsByVisibleIds(shortcutConflictMap.value, visibleShortcutIds.value) : shortcutConflictMap.value));
-const visibleCrossScopeShortcutConflicts = computed(() => (shortcutSearchActive.value ? filterShortcutConflictsByVisibleIds(crossScopeShortcutConflicts.value, visibleShortcutIds.value) : crossScopeShortcutConflicts.value));
+const visibleShortcutConflictMap = computed(() => filterShortcutConflictsByVisibleIds(shortcutConflictMap.value, visibleShortcutIds.value));
+const visibleCrossScopeShortcutConflicts = computed(() => filterShortcutConflictsByVisibleIds(crossScopeShortcutConflicts.value, visibleShortcutIds.value));
 const visibleShortcutConflictIds = computed(() => Object.keys(visibleShortcutConflictMap.value) as ShortcutActionId[]);
 const visibleCrossScopeShortcutConflictIds = computed(() => Object.keys(visibleCrossScopeShortcutConflicts.value) as ShortcutActionId[]);
 const visibleShortcutConflictPairCount = computed(() => countShortcutConflictPairs(visibleShortcutConflictMap.value));
@@ -3005,7 +3032,7 @@ function shortcutConflictHintText(definition: ShortcutDefinition): string {
 const hasShortcutConflicts = computed(() => shortcutConflicts.value.length > 0);
 const shortcutsChanged = computed(() => JSON.stringify(editShortcuts.value) !== JSON.stringify(editEditorSettingsBase.value.shortcuts));
 const sqlShortcutsChanged = computed(() => JSON.stringify(editSqlShortcuts.value) !== JSON.stringify(editEditorSettingsBase.value.sqlShortcuts));
-const duckDbWorkerSettingsRequireRestart = computed(() => editDuckDbWorkerProcessIsolation.value !== startupDuckDbWorkerProcessIsolation.value || normalizeDuckDbWorkerMaxProcesses(editDuckDbWorkerMaxProcesses.value) !== startupDuckDbWorkerMaxProcesses.value);
+const duckDbWorkerSettingsRequireRestart = computed(() => normalizeDuckDbWorkerMaxProcesses(editDuckDbWorkerMaxProcesses.value) !== startupDuckDbWorkerMaxProcesses.value);
 const hasBlockingShortcutConflicts = computed(() => {
   const shortcutDraftTouched = shortcutsChanged.value || sqlShortcutsChanged.value;
   if (!shortcutDraftTouched) return false;
@@ -3184,7 +3211,7 @@ async function applySettingsFromShortcut() {
   await applySettings();
 }
 
-async function restartDbxForDuckDbIsolation() {
+async function restartForDuckDbWorkerLimit() {
   if (duckDbRestarting.value || hasApplyBlocker.value || isWeb) return;
   duckDbRestarting.value = true;
   try {
@@ -3207,18 +3234,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
     editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
     editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
-    editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
-    editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
-    editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
-    editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
-    editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
-    editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
-    editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
-    editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
-    editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
-    editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
-    editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
@@ -3249,38 +3265,54 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
     editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
     editSqlSemanticDiagnosticsEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsEnabled;
-    editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
-    editContinueOnErrorOnBatch.value = DEFAULT_EDITOR_SETTINGS.continueOnErrorOnBatch;
     editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
     editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
     editSavedSqlOpenTargetMode.value = DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode;
-    editAiSqlApplyTargetMode.value = DEFAULT_EDITOR_SETTINGS.aiSqlApplyTargetMode;
+    editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
+    editGenerateSqlIncludeDatabaseName.value = DEFAULT_EDITOR_SETTINGS.generateSqlIncludeDatabaseName;
+    editGenerateSqlQuoteIdentifiers.value = DEFAULT_EDITOR_SETTINGS.generateSqlQuoteIdentifiers;
+    editFormatSqlOnSqlFileSave.value = DEFAULT_EDITOR_SETTINGS.formatSqlOnSqlFileSave;
     editShowTableDdlHoverPreview.value = DEFAULT_EDITOR_SETTINGS.showTableDdlHoverPreview;
-    editTableHoverLookupMode.value = DEFAULT_EDITOR_SETTINGS.tableHoverLookupMode;
     editExternalSqlEditorMaxMb.value = DEFAULT_EDITOR_SETTINGS.externalSqlEditorMaxMb;
-    editClickTableNavigationTarget.value = DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
+    editRegexMaxMatchCount.value = DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
     editSqlVariableSubstitutionEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlVariableSubstitutionEnabled;
     editSqlVariableSyntaxOverrides.value = normalizeSqlVariableSyntaxOverrides(DEFAULT_EDITOR_SETTINGS.sqlVariableSyntaxOverrides);
+  } else if (tab === "execution") {
+    editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
+    editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
+    editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
+    editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
+    editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
+    editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
+    editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
+    editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
+    editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
+    editContinueOnErrorOnBatch.value = DEFAULT_EDITOR_SETTINGS.continueOnErrorOnBatch;
+    editTableHoverLookupMode.value = DEFAULT_EDITOR_SETTINGS.tableHoverLookupMode;
   } else if (tab === "formatter") {
     editSqlFormatter.value = normalizeSqlFormatterSettings(DEFAULT_EDITOR_SETTINGS.sqlFormatter);
     sqlFormatterConfigValid.value = true;
   } else if (tab === "appearance") {
-    editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
-    editToolbarItemOrder.value = [...DEFAULT_EDITOR_SETTINGS.toolbarItemOrder];
-    editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
     editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
     editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
-    editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
-    editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
-    editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
-    editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
+    if (isMacOS()) editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
+    editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
+    if (!isWeb && getPlatform() === "linux") editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
+    editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
+    desktopCloseBehaviorResetPending.value = true;
+  } else if (tab === "workspace") {
+    editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
+    editToolbarItemOrder.value = [...DEFAULT_EDITOR_SETTINGS.toolbarItemOrder];
     editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
     editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
-    editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+    if (isWeb) editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
     editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
-    editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
+    if (!isWeb) editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
@@ -3289,13 +3321,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
-    editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
-    editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
-    editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
-    desktopCloseBehaviorResetPending.value = true;
-    editIconTheme.value = DEFAULT_DESKTOP_SETTINGS.icon_theme;
-    editDebugLoggingEnabled.value = DEFAULT_DESKTOP_SETTINGS.debug_logging_enabled;
-    editMetadataCacheMaxMemoryMb.value = DEFAULT_DESKTOP_SETTINGS.metadata_cache_max_memory_mb;
   } else if (tab === "navigation") {
     editSidebarTablePageSize.value = DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
     editSidebarActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarActivation;
@@ -3320,12 +3345,9 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
     editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
     editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
-    editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
+    if (!isWeb) editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
     editPrefillNewQueryWithSelect.value = DEFAULT_EDITOR_SETTINGS.prefillNewQueryWithSelect;
     editOpenQueryOnConnectionOpen.value = DEFAULT_EDITOR_SETTINGS.openQueryOnConnectionOpen;
-    editGenerateSqlIncludeDatabaseName.value = DEFAULT_EDITOR_SETTINGS.generateSqlIncludeDatabaseName;
-    editGenerateSqlQuoteIdentifiers.value = DEFAULT_EDITOR_SETTINGS.generateSqlQuoteIdentifiers;
-    editFormatSqlOnSqlFileSave.value = DEFAULT_EDITOR_SETTINGS.formatSqlOnSqlFileSave;
     editClickTableNavigationTarget.value = DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
     editObjectBrowserAutoOpenDetailPanel.value = DEFAULT_EDITOR_SETTINGS.objectBrowserAutoOpenDetailPanel;
     editSidebarObjectInfoMode.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectInfoMode;
@@ -3343,7 +3365,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarCopyTableNameIncludeSchema.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameIncludeSchema;
   } else if (tab === "data") {
     historyRetention.reset();
-    mcpHistoryRetention.reset();
     editShowColumnCommentsInHeader.value = DEFAULT_EDITOR_SETTINGS.showColumnCommentsInHeader;
     editDataGridColumnCommentsInInfoArea.value = DEFAULT_EDITOR_SETTINGS.dataGridColumnCommentsInInfoArea;
     editShowColumnTypesInHeader.value = DEFAULT_EDITOR_SETTINGS.showColumnTypesInHeader;
@@ -3389,43 +3410,49 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editQueryResultMaxRowsEnabled.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRowsEnabled;
     editQueryResultMaxRows.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRows;
     editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
-    editRegexMaxMatchCount.value = DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
+    editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
+    editMetadataCacheMaxMemoryMb.value = DEFAULT_DESKTOP_SETTINGS.metadata_cache_max_memory_mb;
     editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
-    editDuckDbWorkerProcessIsolation.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_process_isolation;
-    editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
+    if (duckDbWorkerAvailable.value) editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
     editHideCommonColumns.value = DEFAULT_EDITOR_SETTINGS.hideCommonColumns;
     editHiddenCommonColumnNames.value = null;
     editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(DEFAULT_EDITOR_SETTINGS.tableColumnTemplateFields);
     editRedisKeyTemplates.value = normalizeRedisKeyTemplates(DEFAULT_EDITOR_SETTINGS.redisKeyTemplates).join("\n");
     editRedisDatabaseDisplayLimit.value = DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit;
+    editGlobalNumberGrouping.value = DEFAULT_EDITOR_SETTINGS.globalNumberGrouping;
+    editGlobalDateTimeDisplayFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeDisplayFormat;
+  } else if (tab === "transfer") {
     editExportBatchSize.value = DEFAULT_EDITOR_SETTINGS.exportBatchSize;
     editPreferredExportPath.value = DEFAULT_EDITOR_SETTINGS.preferredExportPath;
-    editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
-    editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
+    if (!isWeb) editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
+    if (!isWeb) editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
     editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
     editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
     editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
     editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
     editQueryResultExportFileNameSource.value = DEFAULT_EDITOR_SETTINGS.queryResultExportFileNameSource;
-    editGlobalNumberGrouping.value = DEFAULT_EDITOR_SETTINGS.globalNumberGrouping;
-    editGlobalDateTimeDisplayFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeDisplayFormat;
     editGlobalDateTimeExportFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeExportFormat;
     editGlobalDateTimeImportFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeImportFormat;
     editExportRowLimitEnabled.value = DEFAULT_EDITOR_SETTINGS.exportRowLimitEnabled;
     editExportRowLimit.value = DEFAULT_EDITOR_SETTINGS.exportRowLimit;
     editQueryExportKeysetOptimizationEnabled.value = DEFAULT_EDITOR_SETTINGS.queryExportKeysetOptimizationEnabled;
   } else if (tab === "shortcuts") {
-    editShortcuts.value = normalizeShortcutSettings(DEFAULT_EDITOR_SETTINGS.shortcuts);
+    const defaults = normalizeShortcutSettings(DEFAULT_EDITOR_SETTINGS.shortcuts);
+    if (terminalSettings.value) {
+      for (const id of terminalShortcuts) editShortcuts.value[id] = defaults[id];
+    } else editShortcuts.value = defaults;
   } else if (tab === "snippets") {
     editSnippets.value = DEFAULT_SQL_SNIPPETS.map((s) => ({ ...s }));
     editSnippetTriggerKey.value = DEFAULT_EDITOR_SETTINGS.snippetTriggerKey;
   } else if (tab === "updates") {
     editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
-    editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
-    editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
-    editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
-    editAutoUpdatePlugins.value = DEFAULT_EDITOR_SETTINGS.autoUpdatePlugins;
-    editUpdateDownloadSource.value = DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
+    if (!terminalSettings.value) {
+      editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
+      editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
+      if (!isWeb) editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
+      editAutoUpdatePlugins.value = DEFAULT_EDITOR_SETTINGS.autoUpdatePlugins;
+      editUpdateDownloadSource.value = DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
+    }
     editUpdateChannel.value = DEFAULT_EDITOR_SETTINGS.updateChannel;
   }
 }
@@ -3442,7 +3469,7 @@ function resetAllDefaults() {
   editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
-  editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
+  if (isMacOS()) editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
   editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
   editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
   editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
@@ -3495,16 +3522,14 @@ function resetAllDefaults() {
   editSqlVariableSyntaxOverrides.value = normalizeSqlVariableSyntaxOverrides(DEFAULT_EDITOR_SETTINGS.sqlVariableSyntaxOverrides);
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
   editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
-  editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+  if (isWeb) editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
-  editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
+  if (!isWeb && getPlatform() === "linux") editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
   desktopCloseBehaviorResetPending.value = true;
-  editIconTheme.value = DEFAULT_DESKTOP_SETTINGS.icon_theme;
   editDebugLoggingEnabled.value = DEFAULT_DESKTOP_SETTINGS.debug_logging_enabled;
   editMetadataCacheMaxMemoryMb.value = DEFAULT_DESKTOP_SETTINGS.metadata_cache_max_memory_mb;
-  editDuckDbWorkerProcessIsolation.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_process_isolation;
-  editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
+  if (duckDbWorkerAvailable.value) editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
   editSidebarTablePageSize.value = DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
   editShowColumnCommentsInHeader.value = DEFAULT_EDITOR_SETTINGS.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = DEFAULT_EDITOR_SETTINGS.dataGridColumnCommentsInInfoArea;
@@ -3579,7 +3604,7 @@ function resetAllDefaults() {
   editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
   editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
-  editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
+  if (!isWeb) editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
   editPrefillNewQueryWithSelect.value = DEFAULT_EDITOR_SETTINGS.prefillNewQueryWithSelect;
   editOpenQueryOnConnectionOpen.value = DEFAULT_EDITOR_SETTINGS.openQueryOnConnectionOpen;
   editGenerateSqlIncludeDatabaseName.value = DEFAULT_EDITOR_SETTINGS.generateSqlIncludeDatabaseName;
@@ -3590,7 +3615,7 @@ function resetAllDefaults() {
   editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
   editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
   editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
-  editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
+  if (!isWeb) editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
   editAutoUpdatePlugins.value = DEFAULT_EDITOR_SETTINGS.autoUpdatePlugins;
   editSidebarObjectInfoMode.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectInfoMode;
   editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
@@ -3610,8 +3635,8 @@ function resetAllDefaults() {
   editRedisDatabaseDisplayLimit.value = DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit;
   editExportBatchSize.value = DEFAULT_EDITOR_SETTINGS.exportBatchSize;
   editPreferredExportPath.value = DEFAULT_EDITOR_SETTINGS.preferredExportPath;
-  editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
-  editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
+  if (!isWeb) editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
+  if (!isWeb) editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
   editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
   editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
@@ -3969,10 +3994,6 @@ function setDoubleClickStringSelectionMode(value: unknown) {
   if (value === "content" || value === "word") editDoubleClickStringSelectionMode.value = value;
 }
 
-function setIconTheme(value: DesktopIconTheme) {
-  editIconTheme.value = value;
-}
-
 function applyShortcutPreset(preset: ShortcutPreset) {
   cancelShortcutEdit();
   modifierDoubleTapRecorder.reset();
@@ -4057,7 +4078,7 @@ watch(shortcutPlaceholderMirrorWidth, (width) => {
 
 function focusShortcutInput(actionId: ShortcutActionId) {
   editingShortcutId.value = actionId;
-  const input = document.querySelector<HTMLInputElement>(`[data-shortcut-input="${actionId}"]`);
+  const input = settingsContentScrollRef.value?.querySelector<HTMLInputElement>(`[data-shortcut-input="${actionId}"]`);
   requestAnimationFrame(() => {
     input?.focus();
     input?.select();
@@ -4095,7 +4116,7 @@ function clearShortcut(actionId: ShortcutActionId) {
  */
 async function focusShortcutRecorderButton(): Promise<boolean> {
   await nextTick();
-  const button = document.querySelector<HTMLElement>(SHORTCUT_RECORDER_SELECTOR);
+  const button = settingsContentScrollRef.value?.querySelector<HTMLElement>(SHORTCUT_RECORDER_SELECTOR);
   if (!button) return false;
   button.focus();
   return true;
@@ -4304,36 +4325,23 @@ const appSupportInfoRows = computed(() => {
     return { ...row, tooltip: details.join("\n") };
   });
 });
-const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[]>(() => [
-  { value: "appearance", label: t("settings.appearanceTab") },
-  { value: "editor", label: t("settings.editorTab") },
-  { value: "formatter", label: t("settings.sqlFormatterTab") },
-  { value: "navigation", label: t("settings.navigationTab") },
-  { value: "data", label: t("settings.dataTab") },
-  { value: "backups" as const, label: t("databaseBackup.title") },
-  { value: "tunnels", label: t("settings.tunnelsTab") },
-  { value: "shortcuts", label: t("settings.shortcutsTab") },
-  { value: "snippets", label: t("settings.snippetsTab") },
-  { value: "sync", label: t("settings.syncTab") },
-  { value: "ai", label: t("settings.aiTab") },
-  { value: "mcp" as const, label: t("settings.mcpTab") },
-  { value: "updates" as const, label: t("settings.updatesTab") },
-  ...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
-  { value: "about", label: t("settings.aboutTab") },
-]);
-const settingsTabsWithApplyFooter = new Set<SettingsCategory>(["editor", "formatter", "appearance", "navigation", "data", "shortcuts", "snippets", "updates"]);
+const navigationGroups = computed(() => settingsGroups(terminalSettings.value, isWeb, t));
+const settingsCategoryNav = computed(() => navigationGroups.value.flatMap(group => group.items));
+const selectedCategory = computed(() => settingsCategoryNav.value.find(item => item.value === activeSettingsTab.value));
+function initialCategory(tab?: string) {
+  const fallback = terminalSettings.value ? "terminal" : "appearance";
+  if (!tab) return fallback;
+  const category = props.initialSection === "welcome-page-settings" ? "workspace" : resolveSettingsCategory(tab);
+  return settingsCategoryNav.value.some(item => item.value === category) ? category : fallback;
+}
+const settingsTabsWithApplyFooter = new Set<SettingsCategory>(["editor", "execution", "formatter", "appearance", "workspace", "navigation", "data", "transfer", "shortcuts", "snippets", "updates"]);
 
 function hasSettingsApplyFooter(value: SettingsCategory): boolean {
   return settingsTabsWithApplyFooter.has(value);
 }
 
-function settingsCategoryButton(value: SettingsCategory): string {
-  return [
-    "settings-category-button w-auto shrink-0 whitespace-nowrap rounded-md px-3 py-2 text-left text-sm transition-colors lg:w-full",
-    value === activeSettingsTab.value ? "settings-category-button--active bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-muted hover:text-foreground",
-  ].join(" ");
-}
 
+const settingsSearchId = computed(() => terminalSettings.value ? "terminal-settings-search" : "settings-search");
 const settingsSearchQuery = ref("");
 const settingsSearchOpen = ref(false);
 const settingsSearchActiveIndex = ref(0);
@@ -4348,19 +4356,30 @@ let settingsSearchHighlightAnimationHandler: ((event: AnimationEvent) => void) |
 const settingsSearchHighlightClasses = ["rounded-md", "bg-primary/5", "transition-[box-shadow,background-color]", "duration-200", "settings-search-highlight-breathe"];
 
 const settingsSearchCategoryLabels = computed(() => Object.fromEntries(settingsCategoryNav.value.map((category) => [category.value, category.label])) as Record<SettingsCategory, string>);
-const settingsSearchEntries = computed(() =>
-  resolveSettingsSearchEntries(
-    [...SETTINGS_SEARCH_DEFINITIONS, ...createShortcutSettingsSearchDefinitions(SHORTCUT_DEFINITIONS)],
+const settingsSearchEntries = computed(() => {
+  const definitions = [...SETTINGS_SEARCH_DEFINITIONS, ...createShortcutSettingsSearchDefinitions(workspaceShortcuts.value)];
+  return resolveSettingsSearchEntries(
+    terminalSettings.value ? terminalSearchDefinitions(definitions, isWeb) : definitions,
     {
       isWeb,
       hasSqlServerConnection: hasSqlServerConnection.value,
+      hasMcpBinPath: Boolean(mcpStatus.value?.bin_path),
+      hasDuckDbWorker: duckDbWorkerAvailable.value,
+      draft: {
+        confirmUnsavedSqlClose: editConfirmUnsavedSqlClose.value,
+        resultTabNamingMode: editResultTabNamingMode.value,
+        dataGridFilterEditorView: editDataGridFilterEditorView.value,
+        dataGridOrderByVisible: editDataGridOrderByVisible.value,
+        dataGridCrosshairHighlight: editDataGridCrosshairHighlight.value,
+        dataGridStripedRows: editDataGridStripedRows.value,
+      },
       sqlServerSpaceConfirmsCompletionEnabled: settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value,
       visibleCategories: new Set(settingsCategoryNav.value.map((category) => category.value)),
     },
     translateWithExecuteShortcut,
     settingsSearchCategoryLabels.value,
-  ),
-);
+  );
+});
 const settingsSearchActive = computed(() => Boolean(settingsSearchQuery.value.trim()));
 const settingsSearchResults = computed(() => (settingsSearchActive.value ? searchSettings(settingsSearchEntries.value, settingsSearchQuery.value, currentLocale(), Infinity) : []));
 const settingsSearchVisible = computed(() => settingsSearchOpen.value && settingsSearchActive.value);
@@ -4423,7 +4442,7 @@ function settingsSearchTargetClass(targetId: string): string {
 }
 
 function onSettingsCategoryClick(category: SettingsCategory) {
-  settingsSearchOpen.value = false;
+  resetSettingsSearchState();
   activeSettingsTab.value = category;
 }
 
@@ -4553,7 +4572,9 @@ function onSettingsSearchKeydown(event: KeyboardEvent) {
     settingsSearchActiveIndex.value = (settingsSearchActiveIndex.value + direction + results.length) % results.length;
     void nextTick(() => {
       const activeResult = settingsSearchResults.value[settingsSearchActiveIndex.value];
-      if (activeResult) document.getElementById(`settings-search-result-${activeResult.id}`)?.scrollIntoView({ block: "nearest" });
+      if (!activeResult) return;
+      const activeId = event.target instanceof Element && event.target.getAttribute("aria-activedescendant");
+      document.getElementById(activeId || `settings-search-result-${activeResult.id}`)?.scrollIntoView({ block: "nearest" });
     });
     return;
   }
@@ -4783,7 +4804,7 @@ const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value ===
 const mcpCopied = ref<"" | McpCopyKind>("");
 const mcpConfigTab = ref<McpConfigTab>("claude");
 const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
-const mcpTransportTab = ref<McpTransportTab>("stdio");
+const mcpTransportTab = ref<McpTransportTab>(terminalSettings.value ? "http" : "stdio");
 const mcpManagementTab = ref<McpManagementTab>("access");
 const formatterMode = ref<"form" | "json">("form");
 const mcpHttpSettings = ref<McpHttpServerSettings>({
@@ -6003,7 +6024,7 @@ const localBackupPath = ref("");
 const localBackupDirectoryStorageKey = "dbx-local-backup-directory";
 const localBackupDirectory = ref(localStorage.getItem(localBackupDirectoryStorageKey) || "");
 const savedSyncMethod = readSyncMethod();
-const syncMethodTab = ref<SyncMethod>(isWeb && savedSyncMethod === "nextcloud" ? "webdav" : savedSyncMethod);
+const syncMethodTab = ref<SyncMethod>(terminalSettings.value && !isWeb ? "nextcloud" : isWeb && savedSyncMethod === "nextcloud" ? "webdav" : savedSyncMethod);
 const syncSelectionOpen = ref(false);
 const syncSelectionMode = ref<"upload" | "restore">("upload");
 const syncSelectionCatalog = ref<SyncSnapshotCatalog | null>(null);
@@ -6064,7 +6085,10 @@ const legacySnippetId = ref("");
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
 
-watch(syncMethodTab, (value) => writeSyncMethod(value), { immediate: true });
+watch(syncMethodTab, (value) => {
+  // Opening the terminal's Nextcloud panel must not change the desktop sync target.
+  if (!terminalSettings.value || isWeb) writeSyncMethod(value);
+}, { immediate: true });
 
 function refreshSnippetLastUploadTime() {
   snippetLastUploadAt.value = currentSnippetLastSuccessfulUpload();
@@ -6877,8 +6901,17 @@ const changingPassword = ref(false);
 
 async function scrollToInitialSettingsSection() {
   await nextTick();
+  if (!props.initialSection || !settingsVisible.value) return;
+  if (activeSettingsTab.value === "sync" && props.initialSection.startsWith("sync-")) {
+    const entry = settingsSearchEntries.value.find(item => item.targetId === props.initialSection && item.route?.syncMethodTab);
+    if (entry) {
+      applySettingsSearchRoute(entry);
+      await revealSettingsSearchTarget(entry);
+    }
+    return;
+  }
   if (props.initialSection === "welcome-page-settings") {
-    await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "appearance", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.appearanceTab"), targetId: "welcome-page-settings" });
+    await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "workspace", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.workspaceTab"), targetId: "welcome-page-settings" });
   } else if (props.initialSection === "tableColumnTemplates") {
     tableColumnTemplateSectionRef.value?.scrollIntoView({
       block: "center",
@@ -6892,7 +6925,9 @@ const aiConfigListMode = ref<"list" | "edit">("list");
 const aiEditConfigName = ref("");
 const aiEditConfigId = ref<string | null>(null);
 let handledAiConfigRequestId = 0;
-const displayedAiConfigs = computed(() => orderAiConfigsForDisplay(settingsStore.aiConfigs));
+const displayedAiConfigs = computed(() => orderAiConfigsForDisplay(
+  terminalSettings.value ? settingsStore.aiConfigs.filter(config => !CLI_AI_PROVIDERS.has(config.provider)) : settingsStore.aiConfigs,
+));
 
 watchSettingsSearchNavigation();
 
@@ -6901,13 +6936,15 @@ watch(
   async (open) => {
     if (open) {
       resetSettingsSearchState();
+      const desktopOnOpen = settingsStore.desktopSettings;
       void focusSettingsSearchInput();
-      snippetSyncSettingsLoading.value = true;
+      const showSyncMethods = !terminalSettings.value || isWeb;
+      snippetSyncSettingsLoading.value = showSyncMethods;
       mcpPolicyLoading.value = true;
       mcpPolicyLoadError.value = "";
       aiConfigListMode.value = "list";
       aiEditConfigId.value = null;
-      activeSettingsTab.value = resolveSettingsCategory(props.initialTab);
+      activeSettingsTab.value = initialCategory(props.initialTab);
       passwordMessage.value = "";
       oldPassword.value = "";
       newPassword.value = "";
@@ -6935,32 +6972,25 @@ watch(
       }
       await settingsStore.initAiConfigs();
       await settingsStore.initDesktopSettings();
-      editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
-      editLinuxFloatingFrameEnabled.value = settingsStore.desktopSettings.linux_floating_frame_enabled ?? true;
-      editQuitOnClose.value = settingsStore.desktopSettings.quit_on_close;
-      editIconTheme.value = settingsStore.desktopSettings.icon_theme;
-      editDebugLoggingEnabled.value = settingsStore.desktopSettings.debug_logging_enabled;
-      editMetadataCacheMaxMemoryMb.value = settingsStore.desktopSettings.metadata_cache_max_memory_mb;
-      editDuckDbWorkerProcessIsolation.value = settingsStore.desktopSettings.duckdb_worker_process_isolation;
-      editDuckDbWorkerMaxProcesses.value = settingsStore.desktopSettings.duckdb_worker_max_processes;
+      if (settingsStore.desktopSettings !== desktopOnOpen) syncDesktopDraft(settingsStore.desktopSettings, desktopOnOpen);
       if (!duckDbWorkerStartupCaptured.value) {
-        startupDuckDbWorkerProcessIsolation.value = settingsStore.desktopSettings.duckdb_worker_process_isolation;
         startupDuckDbWorkerMaxProcesses.value = settingsStore.desktopSettings.duckdb_worker_max_processes;
         duckDbWorkerStartupCaptured.value = true;
       }
-      editSidebarTablePageSize.value = settingsStore.desktopSettings.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
       webdavPassword.value = "";
       snippetToken.value = "";
       snippetPassphrase.value = "";
       webdavSecretsPassphrase.value = "";
       s3SecretAccessKey.value = "";
-      syncSnippetPreferences();
-      await refreshWebDavPasswordStatus();
-      await refreshS3SecretStatus();
-      await refreshWebDavSyncSecretsStatus();
-      await refreshSnippetTokenStatus();
-      await refreshSnippetPassphraseStatus();
-      await refreshSnippetSyncSettings();
+      if (showSyncMethods) {
+        syncSnippetPreferences();
+        await refreshWebDavPasswordStatus();
+        await refreshS3SecretStatus();
+        await refreshWebDavSyncSecretsStatus();
+        await refreshSnippetTokenStatus();
+        await refreshSnippetPassphraseStatus();
+        await refreshSnippetSyncSettings();
+      }
       syncAiEditState();
       await applyPendingAiConfigDeepLinkDraft();
       if (!isWeb && activeSettingsTab.value === "mcp") void refreshMcpStatus();
@@ -6988,7 +7018,7 @@ watch(
   () => props.initialTab,
   (tab) => {
     if (!settingsVisible.value || !tab) return;
-    activeSettingsTab.value = resolveSettingsCategory(tab);
+    activeSettingsTab.value = initialCategory(tab);
     void scrollToInitialSettingsSection();
   },
 );
@@ -6997,7 +7027,7 @@ watch(
   () => props.navigationRequestId,
   () => {
     if (!settingsVisible.value || !props.initialTab) return;
-    activeSettingsTab.value = resolveSettingsCategory(props.initialTab);
+    activeSettingsTab.value = initialCategory(props.initialTab);
     void scrollToInitialSettingsSection();
   },
 );
@@ -7102,9 +7132,9 @@ watch(activeSettingsTab, async (tab) => {
   if (tab !== "shortcuts") applyShortcutRecording(false);
   void resetSettingsContentScroll();
   if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
-  if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
+  if (tab === "ai" && !terminalSettings.value && !isWeb) void refreshCcSwitchPluginAvailability();
   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
-  if (tab === "ai") {
+  if (tab === "ai" && !terminalSettings.value) {
     void loadMaxAgentTurnsSetting();
     void loadMaxRetriesSetting();
     // Await completion so we don't snapshot an empty default when the store
@@ -7114,7 +7144,7 @@ watch(activeSettingsTab, async (tab) => {
   }
   if (tab === "data" && isWeb) void loadWebSqlFileUploadMaxMbSetting();
   if (tab === "about" && !appSupportInfo.value) void refreshAppSupportInfo();
-  if (tab === "appearance") {
+  if (tab === "workspace") {
     checkLayoutDescTruncation();
   }
   const result = pendingSettingsSearchResult;
@@ -7142,6 +7172,12 @@ watch(
 );
 
 onMounted(() => {
+  if (!isWeb && !terminalSettings.value) {
+    void supportsDuckDbWorker().then((supported) => { duckDbWorkerAvailable.value = supported; }).catch(() => {
+      // Older hosts do not advertise support for DuckDB worker settings.
+      duckDbWorkerAvailable.value = false;
+    });
+  }
   syncSnippetPreferences();
   window.addEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
   window.addEventListener("blur", modifierDoubleTapRecorder.reset);
@@ -7548,11 +7584,11 @@ const CURSOR_CONTROL_ENV = new Set(["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"]);
 // Variant presets (same provider, different endpoint) sit right after their provider.
 const builtinAiProviderOptions = computed(() =>
   Object.values(AI_PROVIDER_PRESETS)
-    .filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider))
+    .filter((provider) => (!isWeb && !terminalSettings.value) || !CLI_AI_PROVIDERS.has(provider.provider))
     .flatMap((provider) => [provider, ...AI_PROVIDER_VARIANT_PRESETS.filter((variant) => variant.provider === provider.provider)])
     .map((provider) => ({ ...provider, presetId: "id" in provider && typeof provider.id === "string" ? provider.id : provider.provider })),
 );
-const partnerAiProviderOptions = computed(() => AI_PROVIDER_PARTNER_PRESETS.filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider)));
+const partnerAiProviderOptions = computed(() => AI_PROVIDER_PARTNER_PRESETS.filter((provider) => (!isWeb && !terminalSettings.value) || !CLI_AI_PROVIDERS.has(provider.provider)));
 
 async function refreshCcSwitchPluginAvailability() {
   if (isWeb || aiCcSwitchPluginLoading.value) return;
@@ -7957,7 +7993,7 @@ function syncAiEditState() {
 function aiSelectProvider(presetId: string) {
   const preset = getAiProviderPresetOption(presetId);
   const provider = preset.provider;
-  if (isWeb && (CLI_AI_PROVIDERS.has(provider) || presetId === CC_SWITCH_PROVIDER_ID)) return;
+  if ((isWeb || terminalSettings.value) && (CLI_AI_PROVIDERS.has(provider) || presetId === CC_SWITCH_PROVIDER_ID)) return;
   if (presetId === aiEditProviderPresetId.value) return;
 
   syncAiEditState();
@@ -8839,24 +8875,41 @@ onUnmounted(() => {
 
 <template>
   <component :is="settingsRootComponent" v-bind="settingsRootProps" :class="settingsRootClass" @update:open="onSettingsRootOpenChange">
-    <component :is="settingsContentComponent" :class="settingsContentClass">
+    <component :is="settingsContentComponent" class="settings-shell" :class="settingsContentClass" :data-settings-workspace="workspace ?? 'database'">
       <DialogHeader>
         <component :is="settingsTitleComponent" class="flex items-center gap-2 text-base leading-none font-medium cn-font-heading">
-          <Settings class="h-4 w-4" />
+          <Settings class="size-4 text-[var(--settings-accent)]" />
           {{ t("settings.title") }}
+          <span aria-hidden="true" class="font-normal text-muted-foreground/50">/</span>
+          <span class="text-sm text-muted-foreground">{{ t(terminalSettings ? "settings.group_terminal" : "settings.group_database") }}</span>
         </component>
       </DialogHeader>
 
-      <div class="settings-layout flex min-h-0 flex-1 flex-col gap-3 overflow-visible lg:flex-row">
-        <nav class="settingsCategoryNav settings-category-nav flex min-h-0 shrink-0 gap-1 overflow-x-auto border-b pb-3 lg:w-52 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:border-b-0 lg:border-r lg:pb-0 lg:pr-3">
-          <button v-for="category in settingsCategoryNav" :key="category.value" type="button" :class="settingsCategoryButton(category.value)" @click="onSettingsCategoryClick(category.value)">
-            {{ category.label }}
-          </button>
+      <div class="settings-layout flex min-h-0 flex-1 gap-4">
+        <nav class="settingsCategoryNav settings-category-nav" :aria-label="t('settings.title')">
+          <div v-for="group in navigationGroups" :key="group.id" :data-settings-group="group.id">
+            <h3>{{ group.label }}</h3>
+            <button v-for="category in group.items" :key="category.value" type="button"
+              :data-settings-category="category.value" :aria-current="activeSettingsTab === category.value && !settingsSearchVisible ? 'page' : undefined"
+              class="settings-category-button" :title="category.label" @click="onSettingsCategoryClick(category.value)">
+              <component :is="category.icon" aria-hidden="true" class="size-4 shrink-0" />
+              <span class="truncate">{{ category.label }}</span>
+            </button>
+          </div>
         </nav>
-
-        <div class="min-w-0 min-h-0 flex-1 overflow-visible pl-1 pr-0 flex flex-col">
-          <div class="shrink-0 px-2 pt-1 pb-3">
-            <div ref="settingsSearchInputContainerRef" class="relative">
+        <div class="min-w-0 min-h-0 flex-1 flex flex-col">
+          <div class="settings-tools">
+            <h3 class="settings-current">
+              <component :is="selectedCategory?.icon" class="size-4 shrink-0 text-[var(--settings-accent)]" />
+              <span class="truncate">{{ settingsSearchVisible ? t("settings.searchSettingsResults") : selectedCategory?.label }}</span>
+            </h3>
+            <select class="settings-jump" :value="activeSettingsTab" :aria-label="t('settings.title')"
+              @change="onSettingsCategoryClick(($event.target as HTMLSelectElement).value as SettingsCategory)">
+              <optgroup v-for="group in navigationGroups" :key="group.id" :label="group.label">
+                <option v-for="category in group.items" :key="category.value" :value="category.value">{{ category.label }}</option>
+              </optgroup>
+            </select>
+            <div ref="settingsSearchInputContainerRef" class="settings-find relative min-w-0">
               <Search class="pointer-events-none absolute top-1/2 left-4 z-10 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 data-settings-global-search
@@ -8866,10 +8919,10 @@ onUnmounted(() => {
                 role="combobox"
                 :aria-label="t('settings.searchSettings')"
                 :aria-expanded="settingsSearchVisible ? 'true' : 'false'"
-                aria-controls="settings-search-results"
-                :aria-activedescendant="settingsSearchVisible && settingsSearchResults.length ? `settings-search-result-${settingsSearchResults[settingsSearchActiveIndex]?.id}` : undefined"
+                :aria-controls="`${settingsSearchId}-results`"
+                :aria-activedescendant="settingsSearchVisible && settingsSearchResults.length ? `${settingsSearchId}-result-${settingsSearchResults[settingsSearchActiveIndex]?.id}` : undefined"
                 :placeholder="t('settings.searchSettings')"
-                class="h-11 w-full rounded-xl border-border bg-muted/30 pr-10 pl-11 text-sm shadow-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:border-primary focus-visible:bg-background"
+                class="h-9 w-full rounded-md border-border bg-muted/30 pr-10 pl-11 text-sm shadow-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:border-primary focus-visible:bg-background"
                 @focus="settingsSearchOpen = Boolean(settingsSearchQuery.trim())"
                 @keydown="onSettingsSearchKeydown"
               />
@@ -8889,7 +8942,7 @@ onUnmounted(() => {
               </p>
             </div>
           </div>
-          <div v-if="settingsSearchVisible" id="settings-search-results" role="listbox" :aria-label="t('settings.searchSettingsResults')" class="min-h-0 flex-1 overflow-y-auto px-1 pr-2">
+          <div v-if="settingsSearchVisible" :id="`${settingsSearchId}-results`" role="listbox" :aria-label="t('settings.searchSettingsResults')" class="min-h-0 flex-1 overflow-y-auto px-1 pr-2">
             <div class="mx-auto w-full max-w-3xl pb-4">
               <button type="button" class="mb-4 inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground" @click="exitSettingsSearch">
                 <ArrowLeft class="h-4 w-4" />
@@ -8901,14 +8954,14 @@ onUnmounted(() => {
               <div v-for="group in settingsSearchResultGroups" :key="group.category" class="mb-6 last:mb-0">
                 <div class="mb-2 flex items-center gap-2 px-1 text-sm font-medium text-muted-foreground">
                   <span class="flex h-7 w-7 items-center justify-center rounded-md border bg-muted/40">
-                    <Settings class="h-4 w-4" />
+                    <component :is="settingsCategoryNav.find(item => item.value === group.category)?.icon" class="h-4 w-4" />
                   </span>
                   {{ group.categoryLabel }}
                 </div>
                 <div class="overflow-hidden rounded-xl border bg-card p-1 shadow-sm">
                   <button
                     v-for="result in group.results"
-                    :id="`settings-search-result-${result.id}`"
+                    :id="`${settingsSearchId}-result-${result.id}`"
                     :key="result.id"
                     type="button"
                     role="option"
@@ -8924,8 +8977,11 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
-          <div v-else ref="settingsContentScrollRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1 pr-6 -mr-4">
-            <section v-if="activeSettingsTab === 'editor'" data-settings-search-id="editor" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('editor')]">
+          <div v-else ref="settingsContentScrollRef" class="settings-body min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1 pr-3 -mr-2">
+            <section v-if="activeSettingsTab === 'terminal'" data-settings-search-id="terminal" class="py-2">
+              <TerminalPreferencesPanel />
+            </section>
+            <section v-else-if="activeSettingsTab === 'editor'" data-settings-search-id="editor" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('editor')]">
               <div class="grid gap-4 md:grid-cols-[1fr_auto]">
                 <!-- Font Family -->
                 <div class="space-y-2 min-w-0">
@@ -9062,177 +9118,6 @@ onUnmounted(() => {
                     </HelpTooltip>
                   </div>
                   <Switch id="editor-show-table-ddl-hover-preview" v-model="editShowTableDdlHoverPreview" size="sm" />
-                </div>
-              </div>
-
-              <Separator />
-
-              <div class="grid gap-4 md:grid-cols-2" data-editor-execution-settings>
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-execute-mode>
-                  <div class="min-w-0 space-y-1">
-                    <Label>{{ executeModeLabel }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ executeModeDescription }}
-                    </p>
-                  </div>
-                  <Select :model-value="editExecuteMode" @update:model-value="onExecuteModeChange">
-                    <SelectTrigger class="h-8 w-48 shrink-0">
-                      <SelectValue :placeholder="executeModeLabel" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">{{ t("settings.executeModeAll") }}</SelectItem>
-                      <SelectItem value="current">{{ t("settings.executeModeCurrent") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-table-hover-lookup-mode>
-                  <div class="min-w-0 space-y-1">
-                    <Label>{{ t("settings.tableHoverLookupMode") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ tableHoverLookupModeDescription }}
-                    </p>
-                  </div>
-                  <Select :model-value="editTableHoverLookupMode" @update:model-value="onTableHoverLookupModeChange">
-                    <SelectTrigger class="h-8 w-48 shrink-0">
-                      <SelectValue :placeholder="t('settings.tableHoverLookupMode')" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="current">{{ t("settings.tableHoverLookupModeCurrent") }}</SelectItem>
-                      <SelectItem value="fallback">{{ t("settings.tableHoverLookupModeFallback") }}</SelectItem>
-                      <SelectItem value="always">{{ t("settings.tableHoverLookupModeAlways") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-default-transaction-mode>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-default-transaction-mode">{{ t("settings.defaultTransactionMode") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.defaultTransactionModeDescription") }}
-                    </p>
-                  </div>
-                  <Select :model-value="editDefaultTransactionMode" @update:model-value="onDefaultTransactionModeChange">
-                    <SelectTrigger id="editor-default-transaction-mode" class="h-8 w-48 shrink-0">
-                      <SelectValue :placeholder="t('settings.defaultTransactionMode')" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="auto">{{ t("settings.defaultTransactionModeAuto") }}</SelectItem>
-                      <SelectItem value="manual">{{ t("settings.defaultTransactionModeManual") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-keep-explicit-transaction>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-keep-explicit-transaction">{{ t("settings.keepExplicitTransactionInAutoCommit") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.keepExplicitTransactionInAutoCommitDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-keep-explicit-transaction" v-model="editKeepExplicitTransactionInAutoCommit" class="mt-0.5 shrink-0" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" :class="{ 'opacity-50': editExecuteMode !== 'current' }">
-                  <div class="space-y-1">
-                    <Label for="editor-execute-all-on-blank-line">{{ t("settings.executeAllOnBlankLine") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.executeAllOnBlankLineDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-execute-all-on-blank-line" v-model="editExecuteAllOnBlankLine" :disabled="editExecuteMode !== 'current'" class="mt-0.5" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
-                    <Label for="editor-show-execution-target-picker">{{ t("settings.showExecutionTargetPicker") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.showExecutionTargetPickerDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-show-execution-target-picker" v-model="editShowExecutionTargetPicker" class="mt-0.5" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
-                    <Label for="editor-locate-cursor-on-gutter-execute">{{ t("settings.locateCursorOnGutterExecute") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.locateCursorOnGutterExecuteDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-locate-cursor-on-gutter-execute" v-model="editLocateCursorOnGutterExecute" class="mt-0.5" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
-                    <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.confirmDangerousSqlExecutionDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-confirm-dangerous-sql" v-model="editConfirmDangerousSqlExecution" class="mt-0.5" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
-                    <Label for="editor-continue-on-error">{{ t("settings.continueOnErrorOnBatch") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.continueOnErrorOnBatchDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-continue-on-error" v-model="editContinueOnErrorOnBatch" class="mt-0.5" />
-                </div>
-
-                <!-- 全局连接超时（秒）：连接编辑对话框「全局」档读取的就是这个值（#13233） -->
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-connect-timeout>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-global-connect-timeout">{{ t("connection.connectTimeout") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("connection.globalConnectTimeoutHint") }}
-                    </p>
-                  </div>
-                  <Input id="editor-global-connect-timeout" v-model.number="editGlobalConnectTimeoutSecs" type="number" min="1" :max="MAX_CONNECT_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
-                </div>
-
-                <!-- 全局查询超时（秒）：0 表示不限制，与连接编辑对话框「全局」档口径一致（#13233） -->
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-query-timeout>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-global-query-timeout">{{ t("connection.queryTimeout") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("connection.globalQueryTimeoutHint") }}
-                    </p>
-                  </div>
-                  <Input id="editor-global-query-timeout" v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-write-timeout>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-global-write-timeout">{{ t("connection.writeTimeout") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("connection.globalWriteTimeoutHint") }}
-                    </p>
-                  </div>
-                  <Input id="editor-global-write-timeout" v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-idle-disconnect>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-global-idle-disconnect">{{ t("connection.idleDisconnect") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("connection.globalIdleDisconnectHint") }}
-                    </p>
-                  </div>
-                  <Input id="editor-global-idle-disconnect" v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
-                </div>
-
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-keepalive-interval>
-                  <div class="min-w-0 space-y-1">
-                    <Label for="editor-global-keepalive-interval">{{ t("connection.keepaliveInterval") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("connection.globalKeepaliveIntervalHint") }}
-                    </p>
-                  </div>
-                  <Input id="editor-global-keepalive-interval" v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
                 </div>
               </div>
 
@@ -9757,6 +9642,176 @@ onUnmounted(() => {
               </div>
             </section>
 
+            <section v-else-if="activeSettingsTab === 'execution'" data-settings-search-id="execution" :class="['flex flex-col gap-4 py-2', settingsSearchTargetClass('execution')]">
+              <div class="grid gap-4 md:grid-cols-2" data-editor-execution-settings>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-execute-mode>
+                  <div class="min-w-0 space-y-1">
+                    <Label>{{ executeModeLabel }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ executeModeDescription }}
+                    </p>
+                  </div>
+                  <Select :model-value="editExecuteMode" @update:model-value="onExecuteModeChange">
+                    <SelectTrigger class="h-8 w-48 shrink-0">
+                      <SelectValue :placeholder="executeModeLabel" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{{ t("settings.executeModeAll") }}</SelectItem>
+                      <SelectItem value="current">{{ t("settings.executeModeCurrent") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-table-hover-lookup-mode>
+                  <div class="min-w-0 space-y-1">
+                    <Label>{{ t("settings.tableHoverLookupMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ tableHoverLookupModeDescription }}
+                    </p>
+                  </div>
+                  <Select :model-value="editTableHoverLookupMode" @update:model-value="onTableHoverLookupModeChange">
+                    <SelectTrigger class="h-8 w-48 shrink-0">
+                      <SelectValue :placeholder="t('settings.tableHoverLookupMode')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="current">{{ t("settings.tableHoverLookupModeCurrent") }}</SelectItem>
+                      <SelectItem value="fallback">{{ t("settings.tableHoverLookupModeFallback") }}</SelectItem>
+                      <SelectItem value="always">{{ t("settings.tableHoverLookupModeAlways") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-default-transaction-mode>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-default-transaction-mode">{{ t("settings.defaultTransactionMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.defaultTransactionModeDescription") }}
+                    </p>
+                  </div>
+                  <Select :model-value="editDefaultTransactionMode" @update:model-value="onDefaultTransactionModeChange">
+                    <SelectTrigger id="editor-default-transaction-mode" class="h-8 w-48 shrink-0">
+                      <SelectValue :placeholder="t('settings.defaultTransactionMode')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{{ t("settings.defaultTransactionModeAuto") }}</SelectItem>
+                      <SelectItem value="manual">{{ t("settings.defaultTransactionModeManual") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-keep-explicit-transaction>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-keep-explicit-transaction">{{ t("settings.keepExplicitTransactionInAutoCommit") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.keepExplicitTransactionInAutoCommitDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-keep-explicit-transaction" v-model="editKeepExplicitTransactionInAutoCommit" class="mt-0.5 shrink-0" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" :class="{ 'opacity-50': editExecuteMode !== 'current' }">
+                  <div class="space-y-1">
+                    <Label for="editor-execute-all-on-blank-line">{{ t("settings.executeAllOnBlankLine") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.executeAllOnBlankLineDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-execute-all-on-blank-line" v-model="editExecuteAllOnBlankLine" :disabled="editExecuteMode !== 'current'" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-show-execution-target-picker">{{ t("settings.showExecutionTargetPicker") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.showExecutionTargetPickerDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-show-execution-target-picker" v-model="editShowExecutionTargetPicker" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-locate-cursor-on-gutter-execute">{{ t("settings.locateCursorOnGutterExecute") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.locateCursorOnGutterExecuteDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-locate-cursor-on-gutter-execute" v-model="editLocateCursorOnGutterExecute" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.confirmDangerousSqlExecutionDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-confirm-dangerous-sql" v-model="editConfirmDangerousSqlExecution" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-continue-on-error">{{ t("settings.continueOnErrorOnBatch") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.continueOnErrorOnBatchDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-continue-on-error" v-model="editContinueOnErrorOnBatch" class="mt-0.5" />
+                </div>
+
+                <!-- 全局连接超时（秒）：连接编辑对话框「全局」档读取的就是这个值（#13233） -->
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-connect-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-connect-timeout">{{ t("connection.connectTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalConnectTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-connect-timeout" v-model.number="editGlobalConnectTimeoutSecs" type="number" min="1" :max="MAX_CONNECT_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <!-- 全局查询超时（秒）：0 表示不限制，与连接编辑对话框「全局」档口径一致（#13233） -->
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-query-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-query-timeout">{{ t("connection.queryTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalQueryTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-query-timeout" v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-write-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-write-timeout">{{ t("connection.writeTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalWriteTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-write-timeout" v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-idle-disconnect>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-idle-disconnect">{{ t("connection.idleDisconnect") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalIdleDisconnectHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-idle-disconnect" v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-keepalive-interval>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-keepalive-interval">{{ t("connection.keepaliveInterval") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalKeepaliveIntervalHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-keepalive-interval" v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+              </div>
+            </section>
             <section v-else-if="activeSettingsTab === 'formatter'" data-settings-search-id="formatter" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('formatter')]">
               <div class="space-y-3 rounded-md border border-border/70 bg-muted/10 p-3">
                 <div class="text-sm font-medium">
@@ -9934,7 +9989,7 @@ onUnmounted(() => {
                 </template>
               </div>
 
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+              <div v-if="isMacOS()" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
                   <Label for="font-smoothing">{{ t("settings.fontSmoothing") }}</Label>
                   <HelpTooltip :label="t('settings.fontSmoothing')">
@@ -9944,7 +9999,6 @@ onUnmounted(() => {
                 <Switch id="font-smoothing" v-model="editFontSmoothing" />
               </div>
 
-              <div class="grid gap-3 md:grid-cols-2">
                 <div class="settings-appearance-field min-w-0">
                   <div class="flex min-w-0 items-center gap-1">
                     <Label class="min-w-0 whitespace-normal leading-tight">{{ t("settings.uiFontFamily") }}</Label>
@@ -9992,50 +10046,6 @@ onUnmounted(() => {
                   </SearchableSelect>
                 </div>
 
-                <div class="settings-appearance-field min-w-0">
-                  <div class="flex min-w-0 items-center gap-1">
-                    <Label class="min-w-0 whitespace-normal leading-tight">{{ t("settings.dataGridFontFamily") }}</Label>
-                    <HelpTooltip :label="t('settings.dataGridFontFamily')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
-                      <p>{{ t("settings.dataGridFontFamilyDescription") }}</p>
-                    </HelpTooltip>
-                  </div>
-                  <SearchableSelect
-                    :model-value="editTableFontFamily"
-                    :options="tableFontOptions"
-                    :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
-                    :empty-text="t('settings.noFontsFound')"
-                    :loading-text="t('settings.loadingFonts')"
-                    allow-custom
-                    :display-name="displayFontFamily"
-                    :normalize-custom="normalizeCustomFontFamilyInput"
-                    :trigger-class="appearanceFontSearchTriggerClass"
-                    :trigger-icon-class="appearanceFontSearchTriggerIconClass"
-                    content-class="w-[var(--reka-popover-trigger-width)] min-w-[260px]"
-                    @update:model-value="onTableFontFamilyChange"
-                    @update:open="(open: boolean) => open && loadSystemFontOptions()"
-                  >
-                    <template #trigger-label="{ label, loading }">
-                      <span class="truncate" :style="{ fontFamily: editTableFontFamily }">
-                        {{ loading ? t("settings.loadingFonts") : label }}
-                      </span>
-                    </template>
-                    <template #option-label="{ option, label }">
-                      <span class="truncate" :style="fontOptionStyle(option, editTableFontFamily)">{{ label }}</span>
-                    </template>
-                    <template #custom-option-label="{ value }">
-                      <span class="truncate" :style="{ fontFamily: value }">
-                        {{
-                          t("settings.useCustomFont", {
-                            font: readableFontFamily(value),
-                          })
-                        }}
-                      </span>
-                    </template>
-                  </SearchableSelect>
-                </div>
-              </div>
-
               <div class="settings-appearance-theme-grid">
                 <div class="settings-appearance-group min-w-0">
                   <Label>{{ t("settings.theme") }}</Label>
@@ -10069,6 +10079,86 @@ onUnmounted(() => {
 
               <Separator />
 
+              <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="linux-floating-frame">{{ t("settings.linuxFloatingFrame") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.linuxFloatingFrameDescription") }}</p>
+                </div>
+                <Switch id="linux-floating-frame" v-model="editLinuxFloatingFrameEnabled" />
+              </div>
+
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="show-tray-icon">{{ t("settings.showTrayIcon") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.showTrayIconDescription") }}
+                  </p>
+                </div>
+                <Switch id="show-tray-icon" v-model="editShowTrayIcon" />
+              </div>
+
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="quit-on-close">{{ t("settings.quitOnClose") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.quitOnCloseDescription") }}
+                  </p>
+                </div>
+                <Switch id="quit-on-close" v-model="editQuitOnClose" />
+              </div>
+
+              <div v-if="!isWeb" class="settings-appearance-group" data-background-image-settings>
+                <Label>{{ t("settings.backgroundImage") }}</Label>
+                <p class="text-xs text-muted-foreground">{{ t("settings.backgroundImageDescription") }}</p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" class="h-8" @click="pickBackgroundImage">
+                    {{ t("settings.backgroundImageChoose") }}
+                  </Button>
+                  <Button v-if="editBackgroundImage.filePath" type="button" variant="outline" size="sm" class="h-8" @click="clearBackgroundImageDraft">
+                    {{ t("settings.backgroundImageClear") }}
+                  </Button>
+                  <span v-if="editBackgroundImage.fileName" class="min-w-0 truncate text-xs text-muted-foreground" :title="editBackgroundImage.fileName">
+                    {{ editBackgroundImage.fileName }}
+                  </span>
+                  <span v-else class="text-xs text-muted-foreground">{{ t("settings.backgroundImageNone") }}</span>
+                </div>
+                <p v-if="backgroundImageFileMissing" class="text-xs text-destructive">
+                  {{ t("settings.backgroundImageMissing") }}
+                </p>
+                <div class="space-y-1">
+                  <Label for="background-image-display-mode">{{ t("settings.backgroundImageDisplayMode") }}</Label>
+                  <Select :model-value="editBackgroundImage.displayMode" @update:model-value="updateBackgroundImageDisplayMode">
+                    <SelectTrigger id="background-image-display-mode" class="h-8 w-48">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem v-for="mode in BACKGROUND_IMAGE_DISPLAY_MODES" :key="mode" :value="mode">
+                        {{ t(`settings.backgroundImageMode${mode.charAt(0).toUpperCase()}${mode.slice(1)}`) }}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <Label for="background-image-transparency" class="text-xs text-muted-foreground">{{ t("settings.backgroundImageTransparency") }}</Label>
+                      <span class="text-xs text-muted-foreground">{{ backgroundImageTransparencyPercent }}%</span>
+                    </div>
+                    <input id="background-image-transparency" type="range" min="0" max="95" step="1" :value="backgroundImageTransparencyPercent" class="w-full accent-primary" @input="updateBackgroundImageTransparency(Number(($event.target as HTMLInputElement).value))" />
+                  </div>
+                  <div class="space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <Label for="background-image-blur" class="text-xs text-muted-foreground">{{ t("settings.backgroundImageBlur") }}</Label>
+                      <span class="text-xs text-muted-foreground">{{ editBackgroundImage.blur }}px</span>
+                    </div>
+                    <input id="background-image-blur" type="range" min="0" max="20" step="1" :value="editBackgroundImage.blur" class="w-full accent-primary" @input="updateBackgroundImageBlur(Number(($event.target as HTMLInputElement).value))" />
+                  </div>
+                </div>
+              </div>
+
+            </section>
+
+            <section v-else-if="activeSettingsTab === 'workspace'" data-settings-search-id="workspace" :class="['settings-appearance-section flex flex-col gap-4 py-2', settingsSearchTargetClass('workspace')]">
               <div class="settings-appearance-group">
                 <Label>{{ t("settings.appLayout") }}</Label>
                 <div class="settings-appearance-choice-grid">
@@ -10150,7 +10240,7 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="min-w-0 space-y-1">
                   <Label for="cross-window-tab-drag-preview">{{ t("settings.crossWindowTabDragPreview") }}</Label>
                   <p class="text-xs text-muted-foreground">{{ t("settings.crossWindowTabDragPreviewDescription") }}</p>
@@ -10260,35 +10350,6 @@ onUnmounted(() => {
                   </div>
                 </div>
               </div>
-
-              <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="linux-floating-frame">{{ t("settings.linuxFloatingFrame") }}</Label>
-                  <p class="text-xs text-muted-foreground">{{ t("settings.linuxFloatingFrameDescription") }}</p>
-                </div>
-                <Switch id="linux-floating-frame" v-model="editLinuxFloatingFrameEnabled" />
-              </div>
-
-              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="show-tray-icon">{{ t("settings.showTrayIcon") }}</Label>
-                  <p class="text-xs text-muted-foreground">
-                    {{ t("settings.showTrayIconDescription") }}
-                  </p>
-                </div>
-                <Switch id="show-tray-icon" v-model="editShowTrayIcon" />
-              </div>
-
-              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="quit-on-close">{{ t("settings.quitOnClose") }}</Label>
-                  <p class="text-xs text-muted-foreground">
-                    {{ t("settings.quitOnCloseDescription") }}
-                  </p>
-                </div>
-                <Switch id="quit-on-close" v-model="editQuitOnClose" />
-              </div>
-
               <Separator />
 
               <div data-settings-search-id="welcome-page-settings" :class="['settings-appearance-group', settingsSearchTargetClass('welcome-page-settings')]">
@@ -10327,39 +10388,6 @@ onUnmounted(() => {
                   </Button>
                 </div>
               </div>
-
-              <div class="settings-appearance-group" data-icon-theme-settings>
-                <Label>{{ t("settings.iconTheme") }}</Label>
-                <div class="settings-appearance-choice-grid settings-icon-theme-grid">
-                  <Button type="button" variant="outline" class="settings-choice-card h-auto min-w-0 justify-start overflow-hidden whitespace-normal border p-3" :class="editIconTheme === 'default' ? 'dbx-choice-selected' : ''" @click="setIconTheme('default')">
-                    <div class="flex w-full min-w-0 items-center gap-3 text-left">
-                      <img :src="webPath('/icon-preview-default.png')" alt="MilierX" class="h-12 w-12 shrink-0" />
-                      <div class="min-w-0 text-left">
-                        <div class="text-sm font-medium">
-                          {{ t("settings.iconThemeDefault") }}
-                        </div>
-                        <div class="break-words whitespace-normal text-xs text-muted-foreground">
-                          {{ t("settings.iconThemeDefaultDescription") }}
-                        </div>
-                      </div>
-                    </div>
-                  </Button>
-                  <Button type="button" variant="outline" class="settings-choice-card h-auto min-w-0 justify-start overflow-hidden whitespace-normal border p-3" :class="editIconTheme === 'black' ? 'dbx-choice-selected' : ''" @click="setIconTheme('black')">
-                    <div class="flex w-full min-w-0 items-center gap-3 text-left">
-                      <img :src="webPath('/icon-preview-black.png')" alt="MilierX" class="h-12 w-12 shrink-0" />
-                      <div class="min-w-0 text-left">
-                        <div class="text-sm font-medium">
-                          {{ t("settings.iconThemeBlack") }}
-                        </div>
-                        <div class="break-words whitespace-normal text-xs text-muted-foreground">
-                          {{ iconThemeBlackDescriptionText }}
-                        </div>
-                      </div>
-                    </div>
-                  </Button>
-                </div>
-              </div>
-
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
                   <Label for="sidebar-connection-icon-style">{{ t("settings.sidebarConnectionIconStyle") }}</Label>
@@ -10385,58 +10413,7 @@ onUnmounted(() => {
                   </SelectContent>
                 </Select>
               </div>
-
-              <div v-if="!isWeb" class="settings-appearance-group" data-background-image-settings>
-                <Label>{{ t("settings.backgroundImage") }}</Label>
-                <p class="text-xs text-muted-foreground">{{ t("settings.backgroundImageDescription") }}</p>
-                <div class="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" class="h-8" @click="pickBackgroundImage">
-                    {{ t("settings.backgroundImageChoose") }}
-                  </Button>
-                  <Button v-if="editBackgroundImage.filePath" type="button" variant="outline" size="sm" class="h-8" @click="clearBackgroundImageDraft">
-                    {{ t("settings.backgroundImageClear") }}
-                  </Button>
-                  <span v-if="editBackgroundImage.fileName" class="min-w-0 truncate text-xs text-muted-foreground" :title="editBackgroundImage.fileName">
-                    {{ editBackgroundImage.fileName }}
-                  </span>
-                  <span v-else class="text-xs text-muted-foreground">{{ t("settings.backgroundImageNone") }}</span>
-                </div>
-                <p v-if="backgroundImageFileMissing" class="text-xs text-destructive">
-                  {{ t("settings.backgroundImageMissing") }}
-                </p>
-                <div class="space-y-1">
-                  <Label for="background-image-display-mode">{{ t("settings.backgroundImageDisplayMode") }}</Label>
-                  <Select :model-value="editBackgroundImage.displayMode" @update:model-value="updateBackgroundImageDisplayMode">
-                    <SelectTrigger id="background-image-display-mode" class="h-8 w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="mode in BACKGROUND_IMAGE_DISPLAY_MODES" :key="mode" :value="mode">
-                        {{ t(`settings.backgroundImageMode${mode.charAt(0).toUpperCase()}${mode.slice(1)}`) }}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <div class="space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                      <Label for="background-image-transparency" class="text-xs text-muted-foreground">{{ t("settings.backgroundImageTransparency") }}</Label>
-                      <span class="text-xs text-muted-foreground">{{ backgroundImageTransparencyPercent }}%</span>
-                    </div>
-                    <input id="background-image-transparency" type="range" min="0" max="95" step="1" :value="backgroundImageTransparencyPercent" class="w-full accent-primary" @input="updateBackgroundImageTransparency(Number(($event.target as HTMLInputElement).value))" />
-                  </div>
-                  <div class="space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                      <Label for="background-image-blur" class="text-xs text-muted-foreground">{{ t("settings.backgroundImageBlur") }}</Label>
-                      <span class="text-xs text-muted-foreground">{{ editBackgroundImage.blur }}px</span>
-                    </div>
-                    <input id="background-image-blur" type="range" min="0" max="20" step="1" :value="editBackgroundImage.blur" class="w-full accent-primary" @input="updateBackgroundImageBlur(Number(($event.target as HTMLInputElement).value))" />
-                  </div>
-                </div>
-              </div>
-
               <Separator />
-
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
                   <Label>{{ t("settings.toolbarTitle") }}</Label>
@@ -10598,7 +10575,7 @@ onUnmounted(() => {
                 </div>
                 <Switch id="open-data-tabs-next-to-active" v-model="editOpenDataTabsNextToActive" />
               </div>
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
                   <Label for="open-tables-in-detached-window">{{ t("settings.openTablesInDetachedWindow") }}</Label>
                   <HelpTooltip :label="t('settings.openTablesInDetachedWindow')">
@@ -11163,7 +11140,49 @@ onUnmounted(() => {
 
             <!-- Data Tab -->
             <section v-else-if="activeSettingsTab === 'data'" data-settings-search-id="data" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('data')]">
-              <div data-settings-search-id="history-retention" :class="['flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('history-retention')]">
+                <div class="settings-appearance-field min-w-0">
+                  <div class="flex min-w-0 items-center gap-1">
+                    <Label class="min-w-0 whitespace-normal leading-tight">{{ t("settings.dataGridFontFamily") }}</Label>
+                    <HelpTooltip :label="t('settings.dataGridFontFamily')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
+                      <p>{{ t("settings.dataGridFontFamilyDescription") }}</p>
+                    </HelpTooltip>
+                  </div>
+                  <SearchableSelect
+                    :model-value="editTableFontFamily"
+                    :options="tableFontOptions"
+                    :placeholder="t('settings.selectFont')"
+                    :search-placeholder="t('settings.searchFont')"
+                    :empty-text="t('settings.noFontsFound')"
+                    :loading-text="t('settings.loadingFonts')"
+                    allow-custom
+                    :display-name="displayFontFamily"
+                    :normalize-custom="normalizeCustomFontFamilyInput"
+                    :trigger-class="appearanceFontSearchTriggerClass"
+                    :trigger-icon-class="appearanceFontSearchTriggerIconClass"
+                    content-class="w-[var(--reka-popover-trigger-width)] min-w-[260px]"
+                    @update:model-value="onTableFontFamilyChange"
+                    @update:open="(open: boolean) => open && loadSystemFontOptions()"
+                  >
+                    <template #trigger-label="{ label, loading }">
+                      <span class="truncate" :style="{ fontFamily: editTableFontFamily }">
+                        {{ loading ? t("settings.loadingFonts") : label }}
+                      </span>
+                    </template>
+                    <template #option-label="{ option, label }">
+                      <span class="truncate" :style="fontOptionStyle(option, editTableFontFamily)">{{ label }}</span>
+                    </template>
+                    <template #custom-option-label="{ value }">
+                      <span class="truncate" :style="{ fontFamily: value }">
+                        {{
+                          t("settings.useCustomFont", {
+                            font: readableFontFamily(value),
+                          })
+                        }}
+                      </span>
+                    </template>
+                  </SearchableSelect>
+                </div>
+              <div data-settings-search-id="history-retention" :class="['flex flex-wrap items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('history-retention')]">
                 <div class="min-w-0 space-y-1">
                   <Label for="history-retention-limit">{{ t("settings.historyRetentionLimit") }}</Label>
                   <p class="text-xs text-muted-foreground">{{ t("settings.historyRetentionDescription") }}</p>
@@ -11178,28 +11197,6 @@ onUnmounted(() => {
                 <div v-if="historyRetentionLoadError" class="flex items-center gap-2 text-xs text-destructive" role="alert">
                   <span>{{ t("settings.historyRetentionLoadFailed", { error: historyRetentionLoadError }) }}</span>
                   <Button type="button" variant="outline" size="sm" @click="historyRetention.load">{{ t("common.retry") }}</Button>
-                </div>
-              </div>
-              <div data-settings-search-id="mcp-history-retention" :class="['flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('mcp-history-retention')]">
-                <div class="min-w-0 space-y-1">
-                  <Label for="mcp-history-retention-limit">{{ t("settings.mcpHistoryRetentionLimit") }}</Label>
-                  <p class="text-xs text-muted-foreground">{{ t("settings.mcpHistoryRetentionDescription") }}</p>
-                </div>
-                <div class="flex shrink-0 items-center gap-2">
-                  <Select :model-value="String(editMcpHistoryRetentionLimit)" :disabled="!mcpHistoryRetentionLoaded || mcpHistoryRetentionSaving" @update:model-value="(value) => (editMcpHistoryRetentionLimit = Number(value))">
-                    <SelectTrigger id="mcp-history-retention-limit" class="w-40"><SelectValue /></SelectTrigger>
-                    <SelectContent
-                      ><SelectItem v-for="limit in HISTORY_RETENTION_LIMITS" :key="limit" :value="String(limit)">{{ limit === 0 ? t("settings.historyRetentionUnlimited") : String(limit) }}</SelectItem></SelectContent
-                    >
-                  </Select>
-                  <p v-if="mcpHistoryRetentionLoading" class="text-xs text-muted-foreground">{{ t("common.loading") }}</p>
-                  <div v-if="mcpHistoryRetentionLoadError" class="flex items-center gap-2 text-xs text-destructive" role="alert">
-                    <span>{{ t("settings.historyRetentionLoadFailed", { error: mcpHistoryRetentionLoadError }) }}</span>
-                    <Button type="button" variant="outline" size="sm" @click="mcpHistoryRetention.load">{{ t("common.retry") }}</Button>
-                  </div>
-                  <Button type="button" variant="outline" size="sm" :disabled="mcpHistoryCleanupLoading || !mcpHistoryRetentionLoaded" @click="cleanupMcpHistory">
-                    {{ mcpHistoryCleanupLoading ? t("common.loading") : t("settings.mcpHistoryCleanup") }}
-                  </Button>
                 </div>
               </div>
               <div id="data-grid-toolbar-layout" data-settings-search-id="data-grid-toolbar-layout" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('data-grid-toolbar-layout')]">
@@ -11853,21 +11850,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <template v-if="!isWeb">
+              <template v-if="duckDbWorkerAvailable">
                 <div class="space-y-3">
                   <div class="text-sm font-medium text-muted-foreground">DuckDB</div>
                   <div class="settings-item space-y-3 rounded-md border bg-muted/20 px-3 py-2">
-                    <div class="flex items-start justify-between gap-4">
-                      <div class="space-y-1">
-                        <Label for="duckdb-worker-process-isolation">
-                          {{ t("settings.duckDbWorkerProcessIsolation") }}
-                        </Label>
-                        <p class="text-xs text-muted-foreground">
-                          {{ t("settings.duckDbWorkerProcessIsolationDescription") }}
-                        </p>
-                      </div>
-                      <Switch id="duckdb-worker-process-isolation" v-model="editDuckDbWorkerProcessIsolation" class="mt-0.5" />
-                    </div>
                     <div class="flex items-start justify-between gap-4">
                       <div class="space-y-1">
                         <Label for="duckdb-worker-max-processes">
@@ -11892,7 +11878,7 @@ onUnmounted(() => {
                       <p class="text-xs font-medium text-amber-600 dark:text-amber-400">
                         {{ t("settings.duckDbWorkerProcessIsolationRestartRequired") }}
                       </p>
-                      <Button type="button" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="duckDbRestarting || hasApplyBlocker" @click="restartDbxForDuckDbIsolation">
+                      <Button type="button" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="duckDbRestarting || hasApplyBlocker" @click="restartForDuckDbWorkerLimit">
                         <Loader2 v-if="duckDbRestarting" class="size-3.5 animate-spin" />
                         <RefreshCw v-else class="size-3.5" />
                         {{ t("settings.restartDbx") }}
@@ -11936,45 +11922,7 @@ onUnmounted(() => {
                     trigger-variant="outline"
                     trigger-class="h-9 w-full max-w-none justify-between"
                   />
-                  <div>
-                    <Label>{{ t("settings.globalDateTimeExportFormat") }}</Label>
-                    <p class="mt-1 text-xs text-muted-foreground">
-                      {{ t("settings.globalDateTimeExportFormatDescription") }}
-                    </p>
-                  </div>
-                  <SearchableSelect
-                    v-model="editGlobalDateTimeExportFormat"
-                    :options="globalDateTimeFormatOptions"
-                    :display-name="globalDateTimeRawFormatLabel"
-                    :placeholder="t('settings.dateTimeFormatRaw')"
-                    :search-placeholder="t('settings.dateTimeFormatSearchPlaceholder')"
-                    :empty-text="t('settings.dateTimeFormatEmpty')"
-                    :normalize-custom="normalizeSupportedDateTimePattern"
-                    allow-custom
-                    clearable
-                    trigger-variant="outline"
-                    trigger-class="h-9 w-full max-w-none justify-between"
-                  />
-                  <div>
-                    <Label>{{ t("settings.globalDateTimeImportFormat") }}</Label>
-                    <p class="mt-1 text-xs text-muted-foreground">
-                      {{ t("settings.globalDateTimeImportFormatDescription") }}
-                    </p>
-                  </div>
-                  <SearchableSelect
-                    v-model="editGlobalDateTimeImportFormat"
-                    :options="globalDateTimeFormatOptions"
-                    :display-name="globalDateTimeAutoFormatLabel"
-                    :placeholder="t('settings.dateTimeFormatAuto')"
-                    :search-placeholder="t('settings.dateTimeFormatSearchPlaceholder')"
-                    :empty-text="t('settings.dateTimeFormatEmpty')"
-                    :normalize-custom="normalizeSupportedDateTimePattern"
-                    allow-custom
-                    clearable
-                    trigger-variant="outline"
-                    trigger-class="h-9 w-full max-w-none justify-between"
-                  />
-                </div>
+              </div>
               </div>
 
               <Separator />
@@ -12014,154 +11962,6 @@ onUnmounted(() => {
                     </datalist>
                     <span class="text-xs text-muted-foreground">{{ t("settings.redisDatabaseDisplayLimitDescription") }}</span>
                   </div>
-                </div>
-              </div>
-
-              <Separator />
-
-              <div class="space-y-3">
-                <div class="text-sm font-medium text-muted-foreground">
-                  {{ t("settings.exportSection") }}
-                </div>
-                <div class="flex items-center justify-between gap-4">
-                  <Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label>
-                  <Switch id="csv-without-bom" v-model="editCsvWithoutBom" />
-                </div>
-                <div class="flex items-start justify-between gap-4">
-                  <div class="min-w-0 space-y-0.5">
-                    <Label for="csv-quote-mode">{{ t("settings.csvQuoteMode") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.csvQuoteModeDescription") }}
-                    </p>
-                  </div>
-                  <Select v-model="editCsvQuoteMode">
-                    <SelectTrigger id="csv-quote-mode" class="h-8 w-44 shrink-0">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">{{ t("settings.csvQuoteModeAll") }}</SelectItem>
-                      <SelectItem value="necessary">{{ t("settings.csvQuoteModeNecessary") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div class="flex items-start justify-between gap-4">
-                  <div class="min-w-0 space-y-0.5">
-                    <Label for="csv-null-mode">{{ t("settings.csvNullMode") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.csvNullModeDescription") }}
-                    </p>
-                  </div>
-                  <Select v-model="editCsvNullMode">
-                    <SelectTrigger id="csv-null-mode" class="h-8 w-44 shrink-0">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="marker">{{ t("settings.csvNullModeMarker") }}</SelectItem>
-                      <SelectItem value="empty">{{ t("settings.csvNullModeEmpty") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div data-settings-search-id="data-export-file-name-source" :class="['flex items-start justify-between gap-4', settingsSearchTargetClass('data-export-file-name-source')]">
-                  <div class="min-w-0 space-y-0.5">
-                    <Label for="query-result-export-file-name-source">{{ t("settings.queryResultExportFileNameSource") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.queryResultExportFileNameSourceDescription") }}
-                    </p>
-                  </div>
-                  <Select v-model="editQueryResultExportFileNameSource">
-                    <SelectTrigger id="query-result-export-file-name-source" class="h-8 w-56 shrink-0">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="result-label">{{ t("settings.queryResultExportFileNameSourceResultLabel") }}</SelectItem>
-                      <SelectItem value="tab-title">{{ t("settings.queryResultExportFileNameSourceTabTitle") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div data-settings-search-id="data-export-preferred-path" :class="['space-y-2', settingsSearchTargetClass('data-export-preferred-path')]">
-                  <Label for="export-preferred-path">{{ t("settings.preferredExportPath") }}</Label>
-                  <div class="flex items-center gap-2">
-                    <Input id="export-preferred-path" v-model="editPreferredExportPath" :placeholder="t('settings.preferredExportPathPlaceholder')" class="h-9 flex-1 font-mono text-xs" />
-                    <Button v-if="!isWeb" type="button" variant="outline" size="sm" class="h-9 shrink-0 px-2.5" :title="t('settings.preferredExportPathChoose')" :aria-label="t('settings.preferredExportPathChoose')" @click="pickPreferredExportPath">
-                      <FolderOpen class="h-4 w-4" />
-                    </Button>
-                    <Button v-if="editPreferredExportPath" type="button" variant="ghost" size="sm" class="h-9 shrink-0 px-2" :title="t('settings.preferredExportPathClear')" :aria-label="t('settings.preferredExportPathClear')" @click="editPreferredExportPath = ''">
-                      <X class="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <p class="text-xs text-muted-foreground">{{ t("settings.preferredExportPathDescription") }}</p>
-                </div>
-                <div v-if="!isWeb" data-settings-search-id="data-dameng-client-bin-dir" :class="['space-y-2', settingsSearchTargetClass('data-dameng-client-bin-dir')]">
-                  <Label for="dameng-client-bin-dir">{{ t("settings.damengClientBinDir") }}</Label>
-                  <div class="flex items-center gap-2">
-                    <Input id="dameng-client-bin-dir" v-model="editDamengClientBinDir" :placeholder="t('settings.damengClientBinDirPlaceholder')" class="h-9 flex-1 font-mono text-xs" />
-                    <Button v-if="!isWeb" type="button" variant="outline" size="sm" class="h-9 shrink-0 px-2.5" :title="t('settings.damengClientBinDirChoose')" :aria-label="t('settings.damengClientBinDirChoose')" @click="pickDamengClientBinDir">
-                      <FolderOpen class="h-4 w-4" />
-                    </Button>
-                    <Button v-if="editDamengClientBinDir" type="button" variant="ghost" size="sm" class="h-9 shrink-0 px-2" :title="t('settings.damengClientBinDirClear')" :aria-label="t('settings.damengClientBinDirClear')" @click="editDamengClientBinDir = ''">
-                      <X class="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <p class="text-xs text-muted-foreground">{{ t("settings.damengClientBinDirDescription") }}</p>
-                </div>
-                <div v-if="!isWeb" data-settings-search-id="data-export-auto-open-folder" :class="['flex items-start justify-between gap-3', settingsSearchTargetClass('data-export-auto-open-folder')]">
-                  <div class="space-y-0.5">
-                    <Label for="export-auto-open-folder">{{ t("settings.autoOpenExportFolder") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.autoOpenExportFolderDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="export-auto-open-folder" v-model="editAutoOpenExportFolder" class="mt-0.5" />
-                </div>
-                <div data-settings-search-id="data-export-apply-column-formatters" :class="['flex items-start justify-between gap-3', settingsSearchTargetClass('data-export-apply-column-formatters')]">
-                  <div class="space-y-0.5">
-                    <Label for="export-apply-column-formatters">{{ t("settings.applyColumnFormattersOnExport") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.applyColumnFormattersOnExportDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="export-apply-column-formatters" v-model="editApplyColumnFormattersOnExport" class="mt-0.5" />
-                </div>
-                <div class="space-y-2">
-                  <Label>{{ t("settings.exportBatchSize") }}</Label>
-                  <div class="flex items-center gap-3">
-                    <Input type="number" list="export-batch-sizes" min="100" max="100000" step="100" v-model.number="editExportBatchSize" class="settings-export-number-input h-9 w-28 [&::-webkit-inner-spin-button]:appearance-none" />
-                    <datalist id="export-batch-sizes">
-                      <option value="500" />
-                      <option value="1000" />
-                      <option value="2000" />
-                      <option value="5000" />
-                      <option value="10000" />
-                    </datalist>
-                    <span class="text-xs text-muted-foreground">{{ t("settings.exportBatchSizeDescription") }}</span>
-                  </div>
-                </div>
-                <div class="flex items-start justify-between gap-3">
-                  <div class="space-y-0.5">
-                    <Label for="export-row-limit-enabled">{{ t("settings.exportRowLimitEnabled") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.exportRowLimitEnabledDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="export-row-limit-enabled" v-model="editExportRowLimitEnabled" class="mt-0.5" />
-                </div>
-                <div class="space-y-2">
-                  <Label for="export-row-limit">{{ t("settings.exportRowLimit") }}</Label>
-                  <div class="flex items-center gap-3">
-                    <Input id="export-row-limit" type="number" min="100" max="2147483647" step="100" v-model.number="editExportRowLimit" :disabled="!editExportRowLimitEnabled" class="settings-export-number-input h-9 w-32 [&::-webkit-inner-spin-button]:appearance-none" />
-                    <span class="text-xs text-muted-foreground">
-                      {{ editExportRowLimitEnabled ? t("settings.exportRowLimitDescription") : t("settings.exportRowLimitUnlimited") }}
-                    </span>
-                  </div>
-                </div>
-                <div class="flex items-start justify-between gap-3">
-                  <div class="space-y-0.5">
-                    <Label for="query-export-keyset-enabled">{{ t("settings.queryExportKeysetOptimizationEnabled") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.queryExportKeysetOptimizationEnabledDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="query-export-keyset-enabled" v-model="editQueryExportKeysetOptimizationEnabled" class="mt-0.5" />
                 </div>
               </div>
 
@@ -12344,13 +12144,201 @@ onUnmounted(() => {
               </div>
             </section>
 
+            <section v-else-if="activeSettingsTab === 'transfer'" data-settings-search-id="transfer" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('transfer')]">
+              <div class="settings-item grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                  <div>
+                    <Label>{{ t("settings.globalDateTimeExportFormat") }}</Label>
+                    <p class="mt-1 text-xs text-muted-foreground">
+                      {{ t("settings.globalDateTimeExportFormatDescription") }}
+                    </p>
+                  </div>
+                  <SearchableSelect
+                    v-model="editGlobalDateTimeExportFormat"
+                    :options="globalDateTimeFormatOptions"
+                    :display-name="globalDateTimeRawFormatLabel"
+                    :placeholder="t('settings.dateTimeFormatRaw')"
+                    :search-placeholder="t('settings.dateTimeFormatSearchPlaceholder')"
+                    :empty-text="t('settings.dateTimeFormatEmpty')"
+                    :normalize-custom="normalizeSupportedDateTimePattern"
+                    allow-custom
+                    clearable
+                    trigger-variant="outline"
+                    trigger-class="h-9 w-full max-w-none justify-between"
+                  />
+                  <div>
+                    <Label>{{ t("settings.globalDateTimeImportFormat") }}</Label>
+                    <p class="mt-1 text-xs text-muted-foreground">
+                      {{ t("settings.globalDateTimeImportFormatDescription") }}
+                    </p>
+                  </div>
+                  <SearchableSelect
+                    v-model="editGlobalDateTimeImportFormat"
+                    :options="globalDateTimeFormatOptions"
+                    :display-name="globalDateTimeAutoFormatLabel"
+                    :placeholder="t('settings.dateTimeFormatAuto')"
+                    :search-placeholder="t('settings.dateTimeFormatSearchPlaceholder')"
+                    :empty-text="t('settings.dateTimeFormatEmpty')"
+                    :normalize-custom="normalizeSupportedDateTimePattern"
+                    allow-custom
+                    clearable
+                    trigger-variant="outline"
+                    trigger-class="h-9 w-full max-w-none justify-between"
+                  />
+                </div>
+              <div class="space-y-3">
+                <div class="text-sm font-medium text-muted-foreground">
+                  {{ t("settings.exportSection") }}
+                </div>
+                <div class="flex items-center justify-between gap-4">
+                  <Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label>
+                  <Switch id="csv-without-bom" v-model="editCsvWithoutBom" />
+                </div>
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0 space-y-0.5">
+                    <Label for="csv-quote-mode">{{ t("settings.csvQuoteMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.csvQuoteModeDescription") }}
+                    </p>
+                  </div>
+                  <Select v-model="editCsvQuoteMode">
+                    <SelectTrigger id="csv-quote-mode" class="h-8 w-44 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{{ t("settings.csvQuoteModeAll") }}</SelectItem>
+                      <SelectItem value="necessary">{{ t("settings.csvQuoteModeNecessary") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0 space-y-0.5">
+                    <Label for="csv-null-mode">{{ t("settings.csvNullMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.csvNullModeDescription") }}
+                    </p>
+                  </div>
+                  <Select v-model="editCsvNullMode">
+                    <SelectTrigger id="csv-null-mode" class="h-8 w-44 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="marker">{{ t("settings.csvNullModeMarker") }}</SelectItem>
+                      <SelectItem value="empty">{{ t("settings.csvNullModeEmpty") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div data-settings-search-id="data-export-file-name-source" :class="['flex items-start justify-between gap-4', settingsSearchTargetClass('data-export-file-name-source')]">
+                  <div class="min-w-0 space-y-0.5">
+                    <Label for="query-result-export-file-name-source">{{ t("settings.queryResultExportFileNameSource") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.queryResultExportFileNameSourceDescription") }}
+                    </p>
+                  </div>
+                  <Select v-model="editQueryResultExportFileNameSource">
+                    <SelectTrigger id="query-result-export-file-name-source" class="h-8 w-56 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="result-label">{{ t("settings.queryResultExportFileNameSourceResultLabel") }}</SelectItem>
+                      <SelectItem value="tab-title">{{ t("settings.queryResultExportFileNameSourceTabTitle") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div data-settings-search-id="data-export-preferred-path" :class="['space-y-2', settingsSearchTargetClass('data-export-preferred-path')]">
+                  <Label for="export-preferred-path">{{ t("settings.preferredExportPath") }}</Label>
+                  <div class="flex items-center gap-2">
+                    <Input id="export-preferred-path" v-model="editPreferredExportPath" :placeholder="t('settings.preferredExportPathPlaceholder')" class="h-9 flex-1 font-mono text-xs" />
+                    <Button v-if="!isWeb" type="button" variant="outline" size="sm" class="h-9 shrink-0 px-2.5" :title="t('settings.preferredExportPathChoose')" :aria-label="t('settings.preferredExportPathChoose')" @click="pickPreferredExportPath">
+                      <FolderOpen class="h-4 w-4" />
+                    </Button>
+                    <Button v-if="editPreferredExportPath" type="button" variant="ghost" size="sm" class="h-9 shrink-0 px-2" :title="t('settings.preferredExportPathClear')" :aria-label="t('settings.preferredExportPathClear')" @click="editPreferredExportPath = ''">
+                      <X class="h-4 w-4" />
+                    </Button>
+                  </div>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.preferredExportPathDescription") }}</p>
+                </div>
+                <div v-if="!isWeb" data-settings-search-id="data-dameng-client-bin-dir" :class="['space-y-2', settingsSearchTargetClass('data-dameng-client-bin-dir')]">
+                  <Label for="dameng-client-bin-dir">{{ t("settings.damengClientBinDir") }}</Label>
+                  <div class="flex items-center gap-2">
+                    <Input id="dameng-client-bin-dir" v-model="editDamengClientBinDir" :placeholder="t('settings.damengClientBinDirPlaceholder')" class="h-9 flex-1 font-mono text-xs" />
+                    <Button v-if="!isWeb" type="button" variant="outline" size="sm" class="h-9 shrink-0 px-2.5" :title="t('settings.damengClientBinDirChoose')" :aria-label="t('settings.damengClientBinDirChoose')" @click="pickDamengClientBinDir">
+                      <FolderOpen class="h-4 w-4" />
+                    </Button>
+                    <Button v-if="editDamengClientBinDir" type="button" variant="ghost" size="sm" class="h-9 shrink-0 px-2" :title="t('settings.damengClientBinDirClear')" :aria-label="t('settings.damengClientBinDirClear')" @click="editDamengClientBinDir = ''">
+                      <X class="h-4 w-4" />
+                    </Button>
+                  </div>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.damengClientBinDirDescription") }}</p>
+                </div>
+                <div v-if="!isWeb" data-settings-search-id="data-export-auto-open-folder" :class="['flex items-start justify-between gap-3', settingsSearchTargetClass('data-export-auto-open-folder')]">
+                  <div class="space-y-0.5">
+                    <Label for="export-auto-open-folder">{{ t("settings.autoOpenExportFolder") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.autoOpenExportFolderDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="export-auto-open-folder" v-model="editAutoOpenExportFolder" class="mt-0.5" />
+                </div>
+                <div data-settings-search-id="data-export-apply-column-formatters" :class="['flex items-start justify-between gap-3', settingsSearchTargetClass('data-export-apply-column-formatters')]">
+                  <div class="space-y-0.5">
+                    <Label for="export-apply-column-formatters">{{ t("settings.applyColumnFormattersOnExport") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.applyColumnFormattersOnExportDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="export-apply-column-formatters" v-model="editApplyColumnFormattersOnExport" class="mt-0.5" />
+                </div>
+                <div class="space-y-2">
+                  <Label>{{ t("settings.exportBatchSize") }}</Label>
+                  <div class="flex items-center gap-3">
+                    <Input type="number" list="export-batch-sizes" min="100" max="100000" step="100" v-model.number="editExportBatchSize" class="settings-export-number-input h-9 w-28 [&::-webkit-inner-spin-button]:appearance-none" />
+                    <datalist id="export-batch-sizes">
+                      <option value="500" />
+                      <option value="1000" />
+                      <option value="2000" />
+                      <option value="5000" />
+                      <option value="10000" />
+                    </datalist>
+                    <span class="text-xs text-muted-foreground">{{ t("settings.exportBatchSizeDescription") }}</span>
+                  </div>
+                </div>
+                <div class="flex items-start justify-between gap-3">
+                  <div class="space-y-0.5">
+                    <Label for="export-row-limit-enabled">{{ t("settings.exportRowLimitEnabled") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.exportRowLimitEnabledDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="export-row-limit-enabled" v-model="editExportRowLimitEnabled" class="mt-0.5" />
+                </div>
+                <div class="space-y-2">
+                  <Label for="export-row-limit">{{ t("settings.exportRowLimit") }}</Label>
+                  <div class="flex items-center gap-3">
+                    <Input id="export-row-limit" type="number" min="100" max="2147483647" step="100" v-model.number="editExportRowLimit" :disabled="!editExportRowLimitEnabled" class="settings-export-number-input h-9 w-32 [&::-webkit-inner-spin-button]:appearance-none" />
+                    <span class="text-xs text-muted-foreground">
+                      {{ editExportRowLimitEnabled ? t("settings.exportRowLimitDescription") : t("settings.exportRowLimitUnlimited") }}
+                    </span>
+                  </div>
+                </div>
+                <div class="flex items-start justify-between gap-3">
+                  <div class="space-y-0.5">
+                    <Label for="query-export-keyset-enabled">{{ t("settings.queryExportKeysetOptimizationEnabled") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.queryExportKeysetOptimizationEnabledDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="query-export-keyset-enabled" v-model="editQueryExportKeysetOptimizationEnabled" class="mt-0.5" />
+                </div>
+              </div>
+            </section>
             <section v-else-if="activeSettingsTab === 'shortcuts'" data-settings-search-id="shortcuts" :class="['flex flex-col gap-2 py-2', settingsSearchTargetClass('shortcuts')]">
+              <p v-if="terminalSettings" class="settings-scope-note">{{ t("settings.sharedTerminalKeys") }}</p>
               <div class="flex items-center gap-2">
                 <div class="relative min-w-0 flex-1">
                   <Search class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input v-model="shortcutSearchQuery" autocomplete="off" :placeholder="t('settings.shortcutSearchPlaceholder')" class="h-9 pl-9 text-sm" />
                 </div>
-                <DropdownMenu>
+                <DropdownMenu v-if="!terminalSettings">
                   <DropdownMenuTrigger as-child>
                     <Button type="button" variant="outline" size="sm" class="h-9 shrink-0">
                       {{ t("settings.shortcutPresets") }}
@@ -12358,7 +12346,7 @@ onUnmounted(() => {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem @select="applyShortcutPreset('dbx')">DBX · {{ t("common.default") }}</DropdownMenuItem>
+                    <DropdownMenuItem @select="applyShortcutPreset('dbx')">MilierX · {{ t("common.default") }}</DropdownMenuItem>
                     <DropdownMenuItem @select="applyShortcutPreset('jetbrains')">JetBrains</DropdownMenuItem>
                     <DropdownMenuItem @select="applyShortcutPreset('eclipse')">Eclipse</DropdownMenuItem>
                   </DropdownMenuContent>
@@ -12459,7 +12447,7 @@ onUnmounted(() => {
                       >
                         <div class="settings-shortcut-label min-w-0">
                           <div class="flex min-w-0 items-center gap-2">
-                            <Label class="min-w-0 truncate leading-none">{{ t(definition.labelKey) }}</Label>
+                            <Label class="min-w-0 truncate leading-none">{{ shortcutLabel(definition) }}</Label>
                             <!-- scope 已由分组标题承载，行内不再重复散章 -->
                             <LightTooltip v-if="isShortcutModified(definition)" :text="t('settings.shortcutModifiedTagTooltip')">
                               <span class="shrink-0 cursor-help rounded-sm border border-border/90 px-1 text-[10px] leading-4 text-muted-foreground">
@@ -12538,7 +12526,7 @@ onUnmounted(() => {
                 </section>
               </div>
 
-              <div class="mt-6 border-t border-border/70 pt-6" data-settings-search-id="sql-shortcuts">
+              <div v-if="!terminalSettings" class="mt-6 border-t border-border/70 pt-6" data-settings-search-id="sql-shortcuts">
                 <div class="mb-4 flex items-center justify-between gap-3">
                   <div class="min-w-0">
                     <h3 class="text-sm font-medium">{{ t("settings.sqlShortcutsTitle") }}</h3>
@@ -12761,7 +12749,7 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-5']">
+                <TabsList v-if="!terminalSettings || isWeb" :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-5']">
                   <TabsTrigger v-if="!isWeb" value="nextcloud">Nextcloud</TabsTrigger>
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
                   <TabsTrigger value="s3">S3</TabsTrigger>
@@ -12769,7 +12757,7 @@ LIMIT 100;</pre>
                   <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
-                <TabsContent v-if="!isWeb" value="nextcloud" data-settings-search-id="sync-nextcloud" :class="['mt-5', settingsSearchTargetClass('sync-nextcloud')]">
+                <TabsContent v-if="!isWeb" value="nextcloud" data-settings-search-id="sync-nextcloud" :class="[terminalSettings ? 'mt-0' : 'mt-5', settingsSearchTargetClass('sync-nextcloud')]">
                   <NextcloudSyncPanel :editor-settings="settingsStore.editorSettings" :apply-settings="refreshRestoredSettings" />
                 </TabsContent>
 
@@ -13015,10 +13003,6 @@ LIMIT 100;</pre>
                         <Cloud class="h-4 w-4 text-muted-foreground" />
                         {{ t("settings.syncSnippetTitle") }}
                       </div>
-                      <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openExternalUrl(`https://dbxio.com/${currentLocale() === 'zh-CN' ? 'cn' : 'en'}/docs/cloud-sync`)">
-                        <ExternalLink class="mr-1 h-3 w-3" />
-                        {{ t("settings.syncSnippetGuide") }}
-                      </Button>
                     </div>
                     <p class="text-xs text-muted-foreground">
                       {{ t("settings.syncSnippetDescription") }}
@@ -13252,6 +13236,7 @@ LIMIT 100;</pre>
             <!-- AI Settings Tab -->
             <section v-else-if="activeSettingsTab === 'ai'" data-settings-search-id="ai" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('ai')]">
               <!-- Config List View -->
+              <p v-if="terminalSettings && aiConfigListMode === 'list'" class="settings-scope-note">{{ t("settings.terminalAiHint") }}</p>
               <div v-if="aiConfigListMode === 'list'" class="space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <h3 class="text-sm font-medium">{{ t("ai.configList") }}</h3>
@@ -13263,7 +13248,7 @@ LIMIT 100;</pre>
                   </div>
                 </div>
 
-                <div v-if="settingsStore.aiConfigs.length === 0" class="rounded-md border border-dashed p-6 text-center">
+                <div v-if="displayedAiConfigs.length === 0" class="rounded-md border border-dashed p-6 text-center">
                   <p class="text-sm text-muted-foreground">
                     {{ t("ai.noAiConfigs") }}
                   </p>
@@ -13304,6 +13289,7 @@ LIMIT 100;</pre>
                 </div>
               </div>
 
+              <template v-if="!terminalSettings">
               <div v-if="aiConfigListMode === 'list'" data-settings-search-id="ai-typography" class="space-y-3">
                 <Separator />
                 <div class="settings-item space-y-3 rounded-md border bg-muted/20 px-3 py-2">
@@ -13733,9 +13719,10 @@ LIMIT 100;</pre>
                   </div>
                 </div>
               </div>
+              </template>
 
               <!-- Config Edit View -->
-              <div v-else class="space-y-4">
+              <div v-if="aiConfigListMode === 'edit'" class="space-y-4">
                 <div class="flex items-center justify-between">
                   <Button type="button" variant="ghost" size="sm" class="settings-ai-back-button" @click="aiEnterListMode()">
                     <ArrowLeft class="mr-1 h-3.5 w-3.5" />
@@ -13776,7 +13763,7 @@ LIMIT 100;</pre>
                                 <span class="truncate">{{ provider.label }}</span>
                               </span>
                             </SelectItem>
-                            <SelectItem v-if="!isWeb && aiCcSwitchPluginAvailable" :value="CC_SWITCH_PROVIDER_ID">
+                            <SelectItem v-if="!terminalSettings && !isWeb && aiCcSwitchPluginAvailable" :value="CC_SWITCH_PROVIDER_ID">
                               <span class="flex w-full min-w-0 items-center gap-2">
                                 <img :src="'/ai-config-import/plugin.png'" alt="" aria-hidden="true" class="h-5 w-5 shrink-0 object-contain" />
                                 <span class="truncate">{{ t("ai.ccSwitchProvider") }}</span>
@@ -14114,7 +14101,8 @@ LIMIT 100;</pre>
             </section>
 
             <section v-else-if="activeSettingsTab === 'mcp'" data-settings-search-id="mcp" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('mcp')]">
-              <div class="rounded-lg border border-border/70 bg-card/70 p-4 shadow-[0_1px_2px_hsl(var(--foreground)/0.04)]">
+              <p v-if="terminalSettings" class="settings-scope-note">{{ t("settings.terminalMcpHint") }}</p>
+              <div v-else class="rounded-lg border border-border/70 bg-card/70 p-4 shadow-[0_1px_2px_hsl(var(--foreground)/0.04)]">
                 <div class="flex items-start justify-between gap-4">
                   <div class="min-w-0 space-y-2">
                     <div class="flex items-center gap-2">
@@ -14148,13 +14136,13 @@ LIMIT 100;</pre>
 
                 <TabsContent value="access" class="m-0 space-y-6">
                   <div class="border-b border-border/60 pb-2 sm:ml-1">
-                    <div class="mb-2 flex items-center gap-2">
+                    <div v-if="!terminalSettings" class="mb-2 flex items-center gap-2">
                       <div class="min-w-0">
                         <p class="text-sm font-semibold text-foreground">{{ t("settings.mcpTransportLabel") }}</p>
                       </div>
                     </div>
                     <Tabs v-model="mcpTransportTab" class="space-y-3">
-                      <div class="@container/mcp-transport flex min-w-0 items-center justify-between gap-2">
+                      <div v-if="!terminalSettings" class="@container/mcp-transport flex min-w-0 items-center justify-between gap-2">
                         <TabsList variant="line" class="h-8 w-fit min-w-0 shrink justify-start gap-1 border-b border-border/60 bg-transparent p-0">
                           <TabsTrigger value="stdio" class="min-w-0 flex-initial px-3" :title="t('settings.mcpTransportLocalStdio')"
                             ><span class="truncate">{{ t("settings.mcpTransportLocalStdio") }}</span></TabsTrigger
@@ -14490,6 +14478,31 @@ LIMIT 100;</pre>
                       </TabsContent>
                     </Tabs>
                   </div>
+                  <div data-settings-search-id="mcp-history-retention" :class="['flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('mcp-history-retention')]">
+                    <div class="min-w-0 flex-1 basis-60 space-y-1">
+                      <Label for="mcp-history-retention-limit">{{ t("settings.mcpHistoryRetentionLimit") }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t("settings.mcpHistoryRetentionDescription") }}</p>
+                    </div>
+                    <div class="flex min-w-0 flex-wrap items-center gap-2">
+                      <Select :model-value="String(editMcpHistoryRetentionLimit)" :disabled="!mcpHistoryRetentionLoaded || mcpHistoryRetentionSaving" @update:model-value="(value) => (editMcpHistoryRetentionLimit = Number(value))">
+                        <SelectTrigger id="mcp-history-retention-limit" class="w-40"><SelectValue /></SelectTrigger>
+                        <SelectContent
+                          ><SelectItem v-for="limit in HISTORY_RETENTION_LIMITS" :key="limit" :value="String(limit)">{{ limit === 0 ? t("settings.historyRetentionUnlimited") : String(limit) }}</SelectItem></SelectContent
+                        >
+                      </Select>
+                      <p v-if="mcpHistoryRetentionLoading" class="text-xs text-muted-foreground">{{ t("common.loading") }}</p>
+                      <div v-if="mcpHistoryRetentionLoadError" class="flex min-w-0 flex-wrap items-center gap-2 text-xs wrap-anywhere text-destructive" role="alert">
+                        <span>{{ t("settings.historyRetentionLoadFailed", { error: mcpHistoryRetentionLoadError }) }}</span>
+                        <Button type="button" variant="outline" size="sm" @click="mcpHistoryRetention.load">{{ t("common.retry") }}</Button>
+                      </div>
+                      <Button type="button" variant="ghost" size="sm" :disabled="!mcpHistoryRetentionLoaded || mcpHistoryRetentionSaving" @click="mcpHistoryRetention.reset()">
+                        {{ t("settings.resetDefaults") }}
+                      </Button>
+                      <Button type="button" variant="outline" size="sm" :disabled="mcpHistoryCleanupLoading || !mcpHistoryRetentionLoaded" @click="cleanupMcpHistory">
+                        {{ mcpHistoryCleanupLoading ? t("common.loading") : t("settings.mcpHistoryCleanup") }}
+                      </Button>
+                    </div>
+                  </div>
                 </TabsContent>
 
                 <TabsContent data-settings-search-id="mcp-capabilities" value="capabilities" class="m-0 space-y-4">
@@ -14562,7 +14575,7 @@ LIMIT 100;</pre>
                     <Button v-if="mcpAccessPolicyError.includes('invalid MCP access policy')" variant="outline" size="sm" :disabled="mcpPolicyRecovering || mcpPolicySaving" @click="mcpPolicyRecoveryConfirmation = true">{{ t("settings.mcpPolicyRecover") }}</Button>
                   </div>
                   <McpDefaultAccessPanel v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-overrides" :mode="mcpExecutionMode" :disabled="mcpPolicyControlsDisabled" @set:mode="onMcpExecutionModeChange" />
-                  <section v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-connections" class="rounded-md border bg-background p-3 sm:p-4">
+                  <section v-if="!terminalSettings && !mcpAccessPolicyError" data-settings-search-id="mcp-connections" class="rounded-md border bg-background p-3 sm:p-4">
                     <McpAccessTree
                       :policy="mcpPolicyDraft"
                       :layout="connectionStore.sidebarLayout"
@@ -14589,15 +14602,15 @@ LIMIT 100;</pre>
                     />
                   </section>
                   <McpCallSafetyPanel
-                    v-if="!mcpAccessPolicyError"
+                    v-if="!terminalSettings && !mcpAccessPolicyError"
                     data-settings-search-id="mcp-call-safety"
                     :mode="mcpPolicyDraft.callConfirmation === 'high_risk' ? 'high_risk' : mcpPolicyDraft.promptHighRiskSql ? 'full' : 'off'"
                     :disabled="mcpPolicyControlsDisabled"
                     @set:confirmation="onMcpHighRiskConfirmationChange"
                   />
-                  <p class="text-xs text-muted-foreground">{{ t("settings.mcpPermissionsDraftHint") }}</p>
+                  <p v-if="!terminalSettings" class="text-xs text-muted-foreground">{{ t("settings.mcpPermissionsDraftHint") }}</p>
                 </TabsContent>
-                <div v-if="mcpManagementTab === 'access'" class="space-y-5 border-t border-border/60 pt-5 sm:ml-1">
+                <div v-if="!terminalSettings && mcpManagementTab === 'access'" class="space-y-5 border-t border-border/60 pt-5 sm:ml-1">
                   <div data-settings-search-id="mcp-query-timeout" class="space-y-3">
                     <div>
                       <p class="text-sm font-semibold text-foreground">{{ t("settings.mcpRuntimeSettings") }}</p>
@@ -14873,21 +14886,21 @@ LIMIT 100;</pre>
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div class="min-w-0 space-y-1">
                     <Label>{{ t("settings.updateStatusTitle") }}</Label>
-                    <p class="text-sm text-muted-foreground">{{ t("settings.updateStatusDescription") }}</p>
+                    <p v-if="!terminalSettings" class="text-sm text-muted-foreground">{{ t("settings.updateStatusDescription") }}</p>
                   </div>
                   <div class="flex shrink-0 items-center gap-2">
                     <Button type="button" variant="outline" size="sm" class="h-8 min-w-20" :disabled="props.checkingUpdates || props.updatingAllUpdates" :aria-label="t('settings.checkUpdates')" @click="emit('check-updates')">
                       <Loader2 v-if="props.checkingUpdates" class="h-3.5 w-3.5 animate-spin" />
                       <span v-else>{{ t("settings.checkUpdates") }}</span>
                     </Button>
-                    <Button v-if="hasAnyUpdate" type="button" size="sm" class="h-8" :disabled="props.checkingUpdates || props.updatingAllUpdates" @click="emit('update-all')">
+                    <Button v-if="hasAnyUpdate && !terminalSettings" type="button" size="sm" class="h-8" :disabled="props.checkingUpdates || props.updatingAllUpdates" @click="emit('update-all')">
                       <Loader2 v-if="props.updatingAllUpdates" class="h-3.5 w-3.5 animate-spin" />
                       <RefreshCw v-else class="h-3.5 w-3.5" />
                       {{ t("settings.updateAll") }}
                     </Button>
                   </div>
                 </div>
-                <div class="grid gap-2 sm:grid-cols-2">
+                <div class="grid gap-2" :class="{ 'sm:grid-cols-2': !terminalSettings }">
                   <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
                     <button type="button" class="min-w-0 space-y-0.5 rounded-sm text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" @click="emit('open-update-center')">
                       <div class="font-medium">{{ t("settings.updateClient") }}</div>
@@ -14901,7 +14914,7 @@ LIMIT 100;</pre>
                       <Switch id="auto-update-app" v-model="editAutoUpdateApp" :aria-label="t('settings.autoUpdateApp')" />
                     </div>
                   </div>
-                  <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
+                  <div v-if="!terminalSettings" class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
                     <button type="button" class="min-w-0 space-y-0.5 rounded-sm text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" @click="emit('open-driver-store', 'agent')">
                       <div class="font-medium">{{ t("settings.updateDrivers") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.drivers ? 'text-muted-foreground' : (props.driverUpdateCount || 0) > 0 ? 'text-primary' : 'text-muted-foreground'">
@@ -14914,7 +14927,7 @@ LIMIT 100;</pre>
                       <Switch id="auto-update-drivers" v-model="editAutoUpdateDrivers" :aria-label="t('settings.autoUpdateDrivers')" />
                     </div>
                   </div>
-                  <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
+                  <div v-if="!terminalSettings" class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
                     <button type="button" class="min-w-0 space-y-0.5 rounded-sm text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" @click="emit('open-driver-store', 'jdbc')">
                       <div class="font-medium">{{ t("settings.updateJdbc") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.jdbc ? 'text-muted-foreground' : props.jdbcUpdateAvailable ? 'text-primary' : 'text-muted-foreground'">
@@ -14927,7 +14940,7 @@ LIMIT 100;</pre>
                       <Switch id="auto-update-jdbc" v-model="editAutoUpdateJdbc" :aria-label="t('settings.autoUpdateJdbc')" />
                     </div>
                   </div>
-                  <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
+                  <div v-if="!terminalSettings && !isWeb" class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
                     <button type="button" class="min-w-0 space-y-0.5 rounded-sm text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" @click="emit('open-mcp-settings')">
                       <div class="font-medium">{{ t("settings.updateMcp") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.mcp ? 'text-muted-foreground' : props.mcpUpdateAvailable ? 'text-primary' : 'text-muted-foreground'">
@@ -14940,7 +14953,7 @@ LIMIT 100;</pre>
                       <Switch id="auto-update-mcp" v-model="editAutoUpdateMcp" :aria-label="t('settings.autoUpdateMcp')" />
                     </div>
                   </div>
-                  <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
+                  <div v-if="!terminalSettings" class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
                     <button type="button" class="min-w-0 space-y-0.5 rounded-sm text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" @click="emit('open-plugin-center')">
                       <div class="font-medium">{{ t("settings.updatePlugins") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.plugins ? 'text-muted-foreground' : (props.pluginUpdateCount || 0) > 0 ? 'text-primary' : 'text-muted-foreground'">
@@ -14954,7 +14967,7 @@ LIMIT 100;</pre>
                     </div>
                   </div>
                 </div>
-                <p class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
+                <p v-if="!terminalSettings" class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
               </div>
 
               <div class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -14971,7 +14984,10 @@ LIMIT 100;</pre>
                 </Select>
               </div>
 
-              <div class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div v-if="!isWeb && isWindows()" class="rounded-lg border p-4" data-settings-search-id="updates-route" :class="settingsSearchTargetClass('updates-route')">
+                <AppDownloadRoutePicker id-prefix="settings" />
+              </div>
+              <div v-if="!terminalSettings" class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div class="min-w-0 space-y-1">
                   <Label>{{ t("settings.updateDownloadSource") }}</Label>
                   <p class="text-sm text-muted-foreground">{{ t("settings.updateDownloadSourceDescription") }}</p>
@@ -15024,8 +15040,16 @@ LIMIT 100;</pre>
             </section>
 
             <section v-else-if="activeSettingsTab === 'about'" data-settings-search-id="about" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('about')]">
-              <div class="flex items-center gap-5 rounded-2xl border bg-muted/10 p-6"><AppLogo class="h-16 w-16 object-contain" /><div><p class="text-[10px] tracking-[0.2em] text-muted-foreground">MILIERX WORKSPACE</p><h2 class="mt-1 text-2xl font-semibold">MilierX</h2><p class="mt-2 text-xs text-muted-foreground">数据库、SSH 终端与 SFTP 文件管理工作台</p></div></div>
-              <p class="rounded-lg border p-3 text-xs leading-6 text-muted-foreground">当前使用 MilierX 安装包升级。独立更新通道配置完成后再启用自动更新。</p>
+              <div class="flex flex-wrap items-center gap-4 rounded-lg border bg-muted/20 p-4">
+                <AppLogo class="size-12 object-contain" />
+                <div class="min-w-0 flex-1">
+                  <h2 class="text-xl font-semibold">MilierX <span class="text-xs font-normal text-muted-foreground">{{ appVersion }}</span></h2>
+                  <p class="mt-1 text-xs text-muted-foreground">{{ t("settings.appSummary") }}</p>
+                </div>
+                <Button type="button" size="sm" variant="outline" @click="onSettingsCategoryClick('updates')">
+                  <RefreshCw class="size-3.5" />{{ t("settings.updatesTab") }}
+                </Button>
+              </div>
               <div class="rounded-lg border p-4">
                 <div class="settings-about-section-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div class="min-w-0 space-y-1">
@@ -15075,6 +15099,7 @@ LIMIT 100;</pre>
               </div>
 
               <SettingsTransferPanel
+                v-if="!terminalSettings"
                 :has-unapplied-changes="hasChanges"
                 :build-saved-export-payload="buildSettingsExportPayload"
                 :build-applied-export-payload="buildAppliedExportPayload"
@@ -15184,7 +15209,7 @@ LIMIT 100;</pre>
       </DialogFooter>
 
       <DialogFooter
-        v-else-if="activeSettingsTab === 'sync' || activeSettingsTab === 'backups'"
+        v-else-if="activeSettingsTab === 'sync' || activeSettingsTab === 'backups' || activeSettingsTab === 'terminal' || activeSettingsTab === 'tunnels'"
         class="shrink-0 mx-0 mb-0 flex-row flex-wrap items-center justify-end gap-2 rounded-none border-t border-border/60 bg-transparent px-0 pb-0 pt-3 sm:flex-row sm:gap-2 [&>button]:w-auto [&>button]:shrink-0"
       >
         <Button variant="outline" @click="closeSettings">
@@ -15202,7 +15227,7 @@ LIMIT 100;</pre>
           <RefreshCw v-else class="mr-1 h-3 w-3" />
           {{ t("settings.mcpRefresh") }}
         </Button>
-        <Button variant="outline" @click="openExternalUrl('https://dbxio.com/cn/docs/mcp')">
+        <Button v-if="terminalSettings" variant="outline" @click="openExternalUrl(MILIERX_REPOSITORY_URL + '#终端-mcp')">
           <ExternalLink class="mr-1 h-3 w-3" />
           {{ t("settings.mcpGuide") }}
         </Button>
@@ -15224,7 +15249,7 @@ LIMIT 100;</pre>
       </DialogFooter>
 
       <DialogFooter v-else-if="activeSettingsTab === 'about'" class="shrink-0 mx-0 mb-0 flex-row flex-wrap items-center justify-end gap-2 rounded-none border-t border-border/60 bg-transparent px-0 pb-0 pt-3 sm:flex-row sm:gap-2 [&>button]:w-auto [&>button]:shrink-0">
-        <Button variant="outline" @click="resetAllDefaults">
+        <Button v-if="!terminalSettings" variant="outline" @click="resetAllDefaults">
           {{ t("settings.resetAllDefaults") }}
         </Button>
         <div class="flex-1" />
@@ -15573,26 +15598,97 @@ LIMIT 100;</pre>
   display: none;
 }
 
-@media (min-width: 1024px) {
-  .settings-layout {
-    flex-direction: row !important;
+/* Use the actual settings surface width: a page can share the window with the database tree. */
+.settings-shell {
+  container-type: inline-size;
+  --settings-accent: light-dark(#285fa9, #8fc2ff);
+  --settings-tint: color-mix(in srgb, var(--settings-accent) 10%, var(--background));
+}
+.settings-shell[data-settings-workspace="terminal"] {
+  --settings-accent: light-dark(#07765e, #5de3b7);
+}
+.settings-category-nav {
+  flex-shrink: 0;
+  width: 11.5rem;
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+  padding-right: .75rem;
+  scrollbar-width: thin;
+}
+.settings-category-nav [data-settings-group] + [data-settings-group] {
+  border-top: 1px solid var(--border);
+  margin-top: .4rem;
+  padding-top: .4rem;
+}
+.settings-category-nav h3 {
+  margin: .13rem .6rem .22rem;
+  font-size: .6875rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.settings-category-button, .settings-current {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-width: 0;
+}
+.settings-category-button {
+  width: 100%;
+  padding: .36rem .6rem;
+  min-height: 1.9rem;
+  border-radius: .375rem;
+  text-align: left;
+  font-size: .8125rem;
+}
+.settings-category-button svg { color: var(--muted-foreground); }
+.settings-category-button:hover { background: var(--muted); }
+.settings-category-button[aria-current=page] {
+  background: var(--settings-tint);
+  font-weight: 600;
+  color: var(--settings-accent);
+}
+.settings-category-button[aria-current=page] svg { color: currentColor; }
+.settings-category-button:focus-visible, .settings-jump:focus-visible {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: -2px;
+}
+.settings-tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  margin: 0 .25rem .5rem;
+  padding-bottom: .625rem;
+  border-bottom: 1px solid var(--border);
+}
+.settings-current { font-size: .9375rem; font-weight: 600; }
+.settings-jump { display: none; }
+.settings-find { width: min(54%, 22rem); }
+.settings-find input:focus { border-color: var(--settings-accent); --tw-ring-color: var(--settings-tint); }
+.settings-scope-note {
+  padding: .6rem .8rem;
+  border-radius: .375rem;
+  background: var(--settings-tint);
+  font-size: .75rem;
+  line-height: 1.6;
+}
+.settings-body { scrollbar-width: thin; scroll-padding-block: .75rem; }
+@container (max-width: 44rem) {
+  .settings-shell .settings-category-nav, .settings-current { display: none; }
+  .settings-jump {
+    display: block;
+    min-width: 0;
+    height: 2.25rem;
+    width: 44%;
+    padding-inline: .5rem;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: .375rem;
+    font-size: .8125rem;
   }
-
-  .settings-category-nav {
-    width: 10rem !important;
-    flex-direction: column !important;
-    overflow-x: hidden !important;
-    overflow-y: auto !important;
-    border-bottom-width: 0 !important;
-    border-right: 1px solid var(--border) !important;
-    padding-bottom: 0 !important;
-    padding-right: 0.75rem !important;
-  }
-
-  .settings-category-button {
-    width: 100% !important;
-    text-align: left !important;
-  }
+  .settings-find { flex: 1; }
 }
 
 .settings-appearance-top-grid {
@@ -15634,12 +15730,6 @@ LIMIT 100;</pre>
 
 @container (max-width: 34rem) {
   .settings-appearance-theme-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@container (max-width: 36rem) {
-  .settings-icon-theme-grid {
     grid-template-columns: 1fr;
   }
 }

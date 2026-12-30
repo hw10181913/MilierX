@@ -126,19 +126,21 @@ fn published_releases(mut releases: Vec<Release>) -> Vec<Release> {
     releases
 }
 
-#[derive(Deserialize)]
-struct Asset {
-    id: u64,
-    name: String,
+#[derive(Clone, Deserialize)]
+pub(super) struct Asset {
+    pub id: u64,
+    pub name: String,
     state: String,
+    pub size: Option<u64>,
+    pub digest: Option<String>,
 }
 
 pub(super) struct Offer {
     pub version: Version,
     pub tag: String,
     pub notes: String,
-    pub package_id: u64,
-    pub signature_id: u64,
+    pub package: Asset,
+    pub signature: Asset,
 }
 
 impl Offer {
@@ -188,8 +190,8 @@ fn select_offer(
             version,
             tag: release.tag_name,
             notes: release.body.unwrap_or_default(),
-            package_id: package.id,
-            signature_id: signature.id,
+            package: package.clone(),
+            signature: signature.clone(),
         });
     }
     Ok(best)
@@ -200,6 +202,11 @@ pub(super) struct GitHub {
 }
 
 impl GitHub {
+    #[cfg(test)]
+    pub(super) fn for_test(client: Client) -> Self {
+        Self { client }
+    }
+
     pub fn new() -> Result<Self, String> {
         let mut builder = Client::builder()
             .user_agent("MilierX-Updater")
@@ -292,17 +299,37 @@ impl GitHub {
         if response.status() != StatusCode::FOUND && response.status() != StatusCode::TEMPORARY_REDIRECT {
             return checked_response(response);
         }
-        let location = response
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| Url::parse(value).ok())
-            .filter(allowed_asset_redirect)
-            .ok_or("GitHub 返回了无效的更新下载地址。")?;
+        let location = asset_redirect(&response)?;
         // GitHub returns a short-lived CDN URL for the release attachment.
         let download = self.client.get(location).send().await.map_err(|_| "无法连接 GitHub 附件下载服务。")?;
         checked_response(download)
     }
+
+    // Only the public, versioned browser URL may be sent to a mirror. Never
+    // forward GitHub API headers or a signed CDN redirect to another origin.
+    pub(super) async fn public_asset(&self, url: &Url, range: Option<&str>) -> Result<Response, String> {
+        let request = |url| {
+            let builder = self.client.get(url).header(header::ACCEPT_ENCODING, "identity");
+            match range {
+                Some(value) => builder.header(header::RANGE, value),
+                None => builder,
+            }
+        };
+        let error = |_| "无法连接更新下载线路。".to_owned();
+        let response = request(url.clone()).send().await.map_err(error)?;
+        if url.host_str() == Some("github.com") && response.status().is_redirection() {
+            return request(asset_redirect(&response)?).send().await.map_err(error);
+        }
+        Ok(response)
+    }
+}
+
+fn asset_redirect(response: &Response) -> Result<Url, String> {
+    response.headers().get(header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Url::parse(value).ok())
+        .filter(allowed_asset_redirect)
+        .ok_or_else(|| "GitHub 返回了无效的更新下载地址。".into())
 }
 
 fn allowed_asset_redirect(url: &Url) -> bool {

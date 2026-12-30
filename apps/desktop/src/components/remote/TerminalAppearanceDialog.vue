@@ -2,10 +2,11 @@
 import { computed, ref, watch } from "vue";
 import { Palette } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import TerminalAppearancePreview from "./TerminalAppearancePreview.vue";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { defaultTerminalDisplay, displayLimits, saveTerminalAppearance, terminalColorKeys, terminalColorLabels, terminalFonts, terminalPresets, validDisplayNumber, type TerminalAppearance, type TerminalTheme } from "@/lib/remote/terminalThemes";
 
-const props = defineProps<{ appearance: TerminalAppearance }>();
+const props = defineProps<{ appearance: TerminalAppearance; triggerLabel?: string }>();
 const emit = defineEmits<{ saved: [appearance: TerminalAppearance] }>();
 const open = ref(false);
 function copyAppearance() {
@@ -40,7 +41,7 @@ function save() {
 <template>
   <Dialog v-model:open="open">
     <DialogTrigger as-child>
-      <Button type="button" size="sm" variant="outline" class="min-w-0 flex-1 px-1.5" title="调整配色、字体、光标和回滚行数"><Palette class="size-3.5" />终端配色</Button>
+      <Button type="button" size="sm" variant="outline" class="min-w-0 flex-1 px-1.5" title="调整配色、字体、光标和回滚行数"><Palette class="size-3.5" />{{ triggerLabel ?? "终端配色" }}</Button>
     </DialogTrigger>
     <DialogContent class="max-w-lg overflow-auto">
       <DialogHeader>
@@ -53,12 +54,7 @@ function save() {
           <option value="custom">自定义</option>
         </select>
       </label>
-      <div class="space-y-2 rounded-md border p-3 leading-snug" :style="{ backgroundColor: draft.theme.background, color: draft.theme.foreground, fontFamily: draft.display.fontFamily, fontSize: (fontValid ? draft.display.fontSize : defaultTerminalDisplay.fontSize) + 'px' }" aria-label="配色预览">
-        <div class="break-all">$ <span :style="{ color: draft.theme.green }">echo</span> <span :style="{ backgroundColor: draft.theme.selectionBackground }">MilierX</span><span aria-hidden="true" class="ml-1 inline-block h-[1em] w-[0.55em] align-middle" :class="{ 'preview-blink': draft.display.cursorBlink }" :style="{ backgroundColor: draft.theme.cursor }" /></div>
-        <div class="grid grid-cols-8 gap-1" aria-hidden="true">
-          <span v-for="key in terminalColorKeys.slice(4)" :key="key" class="h-2 rounded-sm" :style="{ backgroundColor: draft.theme[key] }" />
-        </div>
-      </div>
+      <TerminalAppearancePreview :appearance="draft" />
       <template v-if="draft.preset === 'custom'">
         <div class="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
           <label v-for="key in terminalColorKeys.slice(0, 4)" :key="key" class="flex items-center justify-between gap-1 rounded border px-2 py-1.5">{{ terminalColorLabels[key] }}
@@ -106,12 +102,3 @@ function save() {
     </DialogContent>
   </Dialog>
 </template>
-
-<style scoped>
-@media (prefers-reduced-motion: no-preference) {
-  .preview-blink { animation: terminal-cursor 1.2s step-end infinite; }
-}
-@keyframes terminal-cursor {
-  50% { opacity: 0; }
-}
-</style>

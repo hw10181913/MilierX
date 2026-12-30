@@ -45,12 +45,35 @@ async fn load_detached_tabs_map(state: &AppState) -> Result<serde_json::Map<Stri
         .unwrap_or_default())
 }
 
-fn open_tabs_state_key(debug_build: bool) -> &'static str {
-    if debug_build {
+fn open_tabs_state_key(development: bool) -> &'static str {
+    if development {
         DEVELOPMENT_OPEN_TABS_STATE_KEY
     } else {
         "open_tabs"
     }
+}
+
+// A debug-profile bundle can enable tauri/custom-protocol on the dependency
+// without setting the similarly named feature on the application crate.
+#[tauri::command]
+pub fn workspace_window_snapshot_prefix() -> &'static str {
+    if tauri::is_dev() { "workspace-window:development:" } else { "workspace-window:" }
+}
+
+fn workspace_snapshot_key(label: &str) -> String {
+    format!("{}{label}", workspace_window_snapshot_prefix())
+}
+
+fn validate_workspace_snapshot(label: &str, key: &str, snapshot: &serde_json::Value) -> Result<(), String> {
+    let is_snapshot = snapshot.get("kind").and_then(|v| v.as_str()) == Some("workspace-window");
+    if !is_snapshot
+        || key != workspace_snapshot_key(label)
+        || snapshot.get("key").and_then(|v| v.as_str()) != Some(key)
+        || snapshot.get("windowLabel").and_then(|v| v.as_str()) != Some(label)
+    {
+        return Err("草稿与当前窗口不匹配，已阻止覆盖其他窗口的内容。".into());
+    }
+    Ok(())
 }
 
 fn workspace_window_names_key() -> &'static str {
@@ -118,6 +141,13 @@ pub struct DriverStoreMigrationResult {
     pub agents_dir: String,
     pub migrated_plugins: bool,
     pub migrated_agents: bool,
+}
+
+#[tauri::command]
+pub fn supports_duckdb_worker() -> bool {
+    // Match the connection commands in this binary, not features enabled
+    // transitively on dbx-core by the MCP server.
+    cfg!(feature = "duckdb-sidecar")
 }
 
 #[tauri::command]
@@ -341,17 +371,13 @@ pub async fn complete_window_close(app: AppHandle, window: Window) -> Result<(),
     if let Some(state) = app.try_state::<Arc<AppState>>() {
         let _guard = detached_tabs_lock().lock().await;
         let mut tabs = load_detached_tabs_map(state.inner()).await?;
-        tabs.remove(&format!(
-            "workspace-window:{}{}",
-            if cfg!(all(debug_assertions, not(feature = "custom-protocol"))) { "development:" } else { "" },
-            window.label()
-        ));
+        tabs.remove(&workspace_snapshot_key(window.label()));
         state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await?;
         if window.label() == "main" {
             state
                 .storage
                 .save_open_tabs_state_with_key(
-                    open_tabs_state_key(cfg!(all(debug_assertions, not(feature = "custom-protocol")))),
+                    open_tabs_state_key(tauri::is_dev()),
                     &serde_json::json!({ "tabs": [], "activeTabId": null }),
                 )
                 .await?;
@@ -568,12 +594,12 @@ pub async fn save_global_search_settings(app: AppHandle, settings: serde_json::V
 
 #[tauri::command]
 pub async fn load_open_tabs_state(state: State<'_, Arc<AppState>>) -> Result<Option<serde_json::Value>, String> {
-    state.storage.load_open_tabs_state_with_key(open_tabs_state_key(cfg!(all(debug_assertions, not(feature = "custom-protocol"))))).await
+    state.storage.load_open_tabs_state_with_key(open_tabs_state_key(tauri::is_dev())).await
 }
 
 #[tauri::command]
 pub async fn save_open_tabs_state(state: State<'_, Arc<AppState>>, payload: serde_json::Value) -> Result<(), String> {
-    state.storage.save_open_tabs_state_with_key(open_tabs_state_key(cfg!(all(debug_assertions, not(feature = "custom-protocol")))), &payload).await
+    state.storage.save_open_tabs_state_with_key(open_tabs_state_key(tauri::is_dev()), &payload).await
 }
 
 #[tauri::command]
@@ -585,11 +611,10 @@ pub async fn save_detached_tab_handoff(
     handoff: serde_json::Value,
 ) -> Result<(), String> {
     let _guard = detached_tabs_lock().lock().await;
-    if tab_id.starts_with("workspace-window:") {
-        let expected =
-            format!("workspace-window:{}{}", if cfg!(all(debug_assertions, not(feature = "custom-protocol"))) { "development:" } else { "" }, window.label());
-        if tab_id != expected || app.get_webview_window(window.label()).is_none() {
-            return Err("Workspace snapshot does not belong to a live caller window".to_string());
+    if tab_id.starts_with("workspace-window:") || handoff.get("kind").and_then(|v| v.as_str()) == Some("workspace-window") {
+        validate_workspace_snapshot(window.label(), &tab_id, &handoff)?;
+        if app.get_webview_window(window.label()).is_none() {
+            return Err("窗口已关闭，无法保存该窗口的草稿。".into());
         }
     }
     let mut tabs = load_detached_tabs_map(state.inner()).await?;
@@ -1102,6 +1127,28 @@ mod tests {
     fn isolates_open_tabs_for_development_builds() {
         assert_eq!(open_tabs_state_key(true), DEVELOPMENT_OPEN_TABS_STATE_KEY);
         assert_eq!(open_tabs_state_key(false), "open_tabs");
+    }
+
+    #[test]
+    fn snapshots_use_the_runtime_namespace_and_belong_to_the_caller() {
+        let main = super::workspace_snapshot_key("main");
+        let child = super::workspace_snapshot_key("dbx-tab-a");
+        let (expected, other) = if tauri::is_dev() {
+            ("workspace-window:development:main", "workspace-window:main")
+        } else {
+            ("workspace-window:main", "workspace-window:development:main")
+        };
+        assert_eq!(main, expected);
+        let snapshot = |key: &str, label: &str| {
+            serde_json::json!({ "kind": "workspace-window", "key": key, "windowLabel": label, "payload": { "tabs": [] } })
+        };
+        let validate = super::validate_workspace_snapshot;
+        assert!(validate("main", &main, &snapshot(&main, "main")).is_ok());
+        assert!(validate("dbx-tab-a", &child, &snapshot(&child, "dbx-tab-a")).is_ok());
+        assert!(validate("main", other, &snapshot(other, "main")).is_err());
+        assert!(validate("main", &child, &snapshot(&child, "dbx-tab-a")).is_err());
+        assert!(validate("main", &main, &snapshot(&child, "main")).is_err());
+        assert!(validate("main", &main, &snapshot(&main, "dbx-tab-a")).is_err());
     }
 
     fn path(value: &str) -> String {

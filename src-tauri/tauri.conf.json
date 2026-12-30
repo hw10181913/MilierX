@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MilierX",
-  "version": "0.1.12",
+  "version": "0.1.23",
   "identifier": "com.milier.milierx",
   "build": {
     "frontendDist": "../dist",
@@ -94,7 +94,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "shortDescription": "MilierX 数据库与远程运维工作台"
+    "shortDescription": "MilierX 数据库、终端与接口工作台"
   },
   "plugins": {
     "updater": {

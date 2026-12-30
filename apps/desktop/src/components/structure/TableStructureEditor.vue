@@ -8216,6 +8216,8 @@ function isPlainModDeleteShortcut(event: KeyboardEvent): boolean {
 }
 
 function onStructureEditorKeydown(event: KeyboardEvent) {
+  // This window listener stays mounted when another workbench owns Ctrl+S.
+  if (rootRef.value?.closest("[inert]")) return;
   // Desktop blocks F5 before this bubble listener and marks it defaultPrevented.
   // Handle the shortcut first so that guard still refreshes the open table (#11850).
   if (isPlainStructureRefreshShortcut(event)) {

@@ -449,6 +449,7 @@ export const loadCcSwitchAiConfigs = forward("loadCcSwitchAiConfigs");
 export const loadMagpieAiConfigs = forward("loadMagpieAiConfigs");
 export const saveAiProviderConfig = forward("saveAiProviderConfig");
 export const loadAiProviderConfigs = forward("loadAiProviderConfigs");
+export const supportsDuckDbWorker = forward("supportsDuckDbWorker");
 export const loadDesktopSettings = forward("loadDesktopSettings");
 export const saveDesktopSettings = forward("saveDesktopSettings");
 export const loadMcpGlobalPolicy = forward("loadMcpGlobalPolicy");

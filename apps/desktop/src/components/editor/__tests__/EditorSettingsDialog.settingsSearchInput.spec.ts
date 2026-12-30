@@ -47,6 +47,7 @@ function mountSearchInput() {
     defineComponent({
       components: { Input },
       setup: () => ({
+        settingsSearchId: "settings-search",
         settingsSearchQuery,
         settingsSearchOpen: ref(false),
         settingsSearchVisible: ref(false),
@@ -74,5 +75,6 @@ describe("settings search input", () => {
     // app already uses type="search".
     expect(input?.getAttribute("type")).toBe("search");
     expect(input?.getAttribute("autocomplete")).toBe("off");
+    expect(input?.getAttribute("aria-controls")).toBe("settings-search-results");
   });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, nextTick, type App } from "vue";
+import { createApp, h, nextTick, reactive, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SftpPane from "./SftpPane.vue";
 
@@ -35,10 +35,13 @@ beforeEach(() => {
   root = document.createElement("div");
   document.body.append(root);
 });
-async function mount(sftpPath?: string) {
-  app = createApp(SftpPane, { sessionId: "sftp-fixture", sftpPath });
+async function mount(sftpPath?: string, terminalDirectory?: string) {
+  const terminal = reactive({ terminalDirectory, terminalDirectoryRevision: 0 });
+  const onHomeDirectory = vi.fn();
+  app = createApp(() => h(SftpPane, { sessionId: "sftp-fixture", sftpPath, ...terminal, onHomeDirectory }));
   app.mount(root);
   await flush();
+  return { terminal, onHomeDirectory };
 }
 afterEach(() => { app.unmount(); root.remove(); });
 
@@ -98,8 +101,149 @@ describe("SFTP starting directory", () => {
   });
 });
 
+describe("SFTP follows the current terminal directory", () => {
+  const currentPath = () => root.querySelector<HTMLInputElement>('input[aria-label="远程路径"]')!.value;
+  it("prefers the terminal directory, reports home and deduplicates unchanged listings", async () => {
+    const { terminal, onHomeDirectory } = await mount("/initial", "/root");
+    expect(button("跟随终端目录").getAttribute("aria-pressed")).toBe("true");
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_sftp_list", { sessionId: "sftp-fixture", path: "/root" });
+    terminal.terminalDirectory = ".";
+    await flush();
+    expect(onHomeDirectory).toHaveBeenCalledWith("/home");
+    terminal.terminalDirectory = "/home";
+    await flush();
+    terminal.terminalDirectoryRevision++;
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    button("上级目录").click();
+    await flush();
+    expect(currentPath()).toBe("/");
+    terminal.terminalDirectoryRevision++;
+    await flush();
+    expect(currentPath()).toBe("/home");
+    expect(mocks.invoke).toHaveBeenCalledTimes(4);
+  });
+
+  it("pauses mid-request, preserves manual navigation and catches up when re-enabled", async () => {
+    const { terminal } = await mount();
+    let resolve!: (result: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    terminal.terminalDirectory = "/slow";
+    await flush();
+    button("跟随终端目录").click();
+    await flush();
+    expect(button("跟随终端目录").getAttribute("aria-pressed")).toBe("false");
+    resolve(list("/slow"));
+    await flush();
+    expect(currentPath()).toBe("/home");
+    button("上级目录").click();
+    await flush();
+    terminal.terminalDirectory = "/srv/文 件";
+    await flush();
+    expect(currentPath()).toBe("/");
+    expect(mocks.invoke).toHaveBeenCalledTimes(3);
+    button("跟随终端目录").click();
+    await flush();
+    expect(root.querySelector('[data-file-path="/srv/文 件/child.log"]')).toBeTruthy();
+  });
+
+  it("discards a stale response on a quick return to the current directory and preserves the last good listing on denial", async () => {
+    const { terminal } = await mount();
+    let resolve!: (result: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    terminal.terminalDirectory = "/slow";
+    await flush();
+    terminal.terminalDirectory = "/home";
+    await flush();
+    resolve(list("/slow"));
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(currentPath()).toBe("/home");
+    mocks.invoke.mockRejectedValueOnce("权限不足");
+    terminal.terminalDirectory = "/restricted";
+    await flush();
+    expect(currentPath()).toBe("/home");
+    expect(root.querySelector('[data-file-path="/home/bin"]')).toBeTruthy();
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("无法打开 /restricted");
+    terminal.terminalDirectoryRevision++;
+    await flush();
+    expect(currentPath()).toBe("/restricted");
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("resolves a home-relative path on SFTP once and ignores invalid paths", async () => {
+    const { terminal } = await mount("/initial");
+    mocks.invoke.mockResolvedValueOnce(list("/home/项目"));
+    terminal.terminalDirectory = "./项目";
+    await flush();
+    expect(mocks.invoke).toHaveBeenLastCalledWith("milierx_sftp_list", { sessionId: "sftp-fixture", path: "./项目" });
+    terminal.terminalDirectoryRevision++;
+    await flush();
+    for (const value of ["unsafe", "/bad\npath", "/bad\0path", ""]) {
+      terminal.terminalDirectory = value;
+      await flush();
+    }
+    expect(currentPath()).toBe("/home/项目");
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("defers navigation while editing a path and keeps a rename tied to its source directory", async () => {
+    const { terminal } = await mount();
+    input("远程路径", "/still typing");
+    terminal.terminalDirectory = "/next";
+    await flush();
+    expect(currentPath()).toBe("/still typing");
+    root.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(currentPath()).toBe("/next");
+    select("/next/test.txt");
+    await flush();
+    button("重命名").click();
+    await flush();
+    terminal.terminalDirectory = "/final";
+    await flush();
+    expect(currentPath()).toBe("/next");
+    input("新名称", "new.txt");
+    root.querySelector("form[role=dialog]")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledWith("milierx_sftp_mutate", expect.objectContaining({ path: "/next/test.txt", target: "/next/new.txt" }));
+    expect(currentPath()).toBe("/final");
+  });
+
+  it("resumes at the newest terminal location after leaving the path bar", async () => {
+    const { terminal } = await mount();
+    const field = root.querySelector<HTMLInputElement>('input[aria-label="远程路径"]')!;
+    field.focus();
+    input("远程路径", "/typing");
+    terminal.terminalDirectory = "/first";
+    await flush();
+    terminal.terminalDirectory = "/second";
+    await flush();
+    expect(currentPath()).toBe("/typing");
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    field.blur();
+    await flush();
+    expect(currentPath()).toBe("/second");
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the original upload target even if the shell changes directory during file selection", async () => {
+    const { terminal } = await mount();
+    let pick!: (result: string) => void;
+    mocks.open.mockImplementationOnce(() => new Promise(done => { pick = done; }));
+    button("上传文件").click();
+    terminal.terminalDirectory = "/new";
+    await flush();
+    expect(currentPath()).toBe("/home");
+    pick("fixture/example.txt");
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledWith("milierx_sftp_transfer", expect.objectContaining({ remotePath: "/home/example.txt" }));
+    expect(currentPath()).toBe("/new");
+  });
+});
+
 describe("SFTP directory navigation", () => {
-  beforeEach(() => mount());
+  beforeEach(async () => { await mount(); });
 
   it("only expands requested folders, filters visible descendants and clears hidden selections", async () => {
     expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_sftp_list", { sessionId: "sftp-fixture", path: "." });

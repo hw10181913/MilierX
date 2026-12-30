@@ -7,16 +7,18 @@ import { ChevronDown, ChevronUp, Search, X } from "@lucide/vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { base64ToBytes, bytesToBase64, remoteInvoke, terminalConnectionFields, type HostProfile, type TerminalEvent, type TerminalKind } from "@/lib/remote/workspace";
 import { defaultTerminalDisplay, terminalPresets, type TerminalDisplay, type TerminalTheme } from "@/lib/remote/terminalThemes";
+import { observeTerminalDirectory } from "@/lib/remote/terminalDirectory";
 import "@xterm/xterm/css/xterm.css";
 
-const props = defineProps<{ sessionId: string; active: boolean; kind: TerminalKind; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean; theme?: TerminalTheme; display?: TerminalDisplay }>();
-const emit = defineEmits<{ ready: [sftpAvailable: boolean]; ended: []; error: [message: string] }>();
+const props = defineProps<{ sessionId: string; active: boolean; kind: TerminalKind; shell?: string; profile?: HostProfile; password?: string; passphrase?: string; useSavedCredentials?: boolean; theme?: TerminalTheme; display?: TerminalDisplay; homeDirectory?: string }>();
+const emit = defineEmits<{ ready: [sftpAvailable: boolean]; ended: []; error: [message: string]; directory: [path: string, initial: boolean] }>();
 const container = ref<HTMLDivElement>();
 const currentTheme = () => props.theme ?? terminalPresets.milierx.theme;
 let terminal: Terminal | undefined;
 let fit: FitAddon | undefined;
 let observer: ResizeObserver | undefined;
 let unlisten: UnlistenFn | undefined;
+let stopDirectory: (() => void) | undefined;
 let disposed = false;
 let ready = false;
 let sessionEnded = false;
@@ -127,6 +129,8 @@ defineExpose({ openSearch, sendCommand });
 function report(error: unknown) { if (!disposed) emit("error", String(error)); }
 function endSession() {
   ready = false;
+  stopDirectory?.();
+  stopDirectory = undefined;
   if (!sessionEnded) { sessionEnded = true; emit("ended"); }
 }
 function closeSession() { return remoteInvoke("terminal_close", { sessionId: props.sessionId }).catch(() => {}); }
@@ -153,6 +157,9 @@ onMounted(async () => {
     // The official search addon's match decorations use xterm's registerDecoration API.
     terminal = new Terminal({ ...(props.display ?? defaultTerminalDisplay), theme: currentTheme(), allowProposedApi: true });
     fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.value!); fit.fit();
+    if (props.kind === "ssh") {
+      stopDirectory = observeTerminalDirectory(terminal, () => props.homeDirectory, (path, initial) => emit("directory", path, initial));
+    }
     unlisten = await listen<TerminalEvent>("milierx-terminal", ({ payload }) => {
       if (payload.sessionId !== props.sessionId || disposed) return;
       if (payload.type === "data" && payload.dataBase64) {
@@ -174,6 +181,7 @@ onMounted(async () => {
     } });
     if (disposed || sessionEnded) { await closeSession(); return; }
     ready = true; emit("ready", result.sftpAvailable);
+    if (!result.sftpAvailable) { stopDirectory?.(); stopDirectory = undefined; }
     if (result.sftpError) report(`SSH 已连接，SFTP 不可用：${result.sftpError}`);
     fitTerminal(); if (props.active && !searchOpen.value) terminal.focus();
   } catch (error) {
@@ -201,7 +209,7 @@ watch(() => props.display, options => {
   }
 });
 onBeforeUnmount(() => {
-  disposed = true; ready = false; cancelAnimationFrame(frame); observer?.disconnect(); unlisten?.(); terminal?.dispose();
+  disposed = true; ready = false; cancelAnimationFrame(frame); observer?.disconnect(); unlisten?.(); stopDirectory?.(); terminal?.dispose();
   if (openStarted) closeSession();
 });
 </script>

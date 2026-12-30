@@ -1174,12 +1174,16 @@ fn get_sftp(state: &RemoteWorkspace, id: &str, owner: &str) -> Result<(Arc<Sessi
     let sftp = session.sftp.lock().map_err(err)?.clone().ok_or("此会话的 SFTP 不可用")?;
     Ok((session, sftp))
 }
+#[path = "remote_workspace/files.rs"]
+mod files;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteEntry {
     name: String,
     is_dir: bool,
     is_symlink: bool,
+    mode: Option<u32>,
     size: u64,
     modified: Option<u32>,
 }
@@ -1210,6 +1214,7 @@ pub async fn milierx_sftp_list(
                 name: entry.file_name().into_string().map_err(|_| "远程文件名不是有效的 UTF-8".to_string())?,
                 is_dir: m.is_dir(),
                 is_symlink: m.is_symlink(),
+                mode: m.permissions.map(|bits| bits & 0o7777),
                 size: m.len(),
                 modified: m.mtime,
             })
@@ -1230,22 +1235,7 @@ pub async fn milierx_sftp_mutate(
 ) -> Result<(), String> {
     valid_path(&path)?;
     let (session, sftp) = get_sftp(&state, &session_id, window.label())?;
-    match operation.as_str() {
-        "mkdir" => transfer_step(&session.cancel, sftp.create_dir(path)).await,
-        "rename" => {
-            let target = target.ok_or("缺少目标路径")?;
-            valid_path(&target)?;
-            transfer_step(&session.cancel, sftp.rename(path, target)).await
-        }
-        "removeFile" => transfer_step(&session.cancel, sftp.remove_file(path)).await,
-        "removeDir" => {
-            if path == "/" || path == "." || path == ".." {
-                return Err("不能删除该目录".into());
-            }
-            transfer_step(&session.cancel, sftp.remove_dir(path)).await
-        }
-        _ => Err("不支持的文件操作".into()),
-    }
+    files::mutate(sftp, &session.cancel, &operation, &path, target.as_deref()).await
 }
 
 fn progress(
@@ -1260,6 +1250,9 @@ fn progress(
 ) {
     let _ = app.emit_to(owner, "milierx-transfer", serde_json::json!({"sessionId":id,"transferId":transfer,"transferred":transferred,"total":total,"state":state,"message":message}));
 }
+#[path = "remote_workspace/folder_transfer.rs"]
+mod folder_transfer;
+
 #[tauri::command]
 pub async fn milierx_sftp_transfer(
     app: AppHandle,
@@ -1275,8 +1268,12 @@ pub async fn milierx_sftp_transfer(
     validate_id(&transfer_id)?;
     valid_path(&remote_path)?;
     valid_path(&local_path)?;
-    if direction != "upload" && direction != "download" {
+    let directory = matches!(direction.as_str(), "uploadDir" | "downloadDir");
+    if !directory && direction != "upload" && direction != "download" {
         return Err("不支持的传输方向".into());
+    }
+    if directory && overwrite {
+        return Err("目录传输不支持覆盖，请选择新目录。".into());
     }
     let (session, sftp) = get_sftp(&state, &session_id, window.label())?;
     let cancel = session.cancel.child_token();
@@ -1301,8 +1298,18 @@ pub async fn milierx_sftp_transfer(
     let mut local_part_created = false;
     let mut remote_part_created = false;
     let result: Result<(), String> = async {
-        let mut buffer = vec![0u8; 65536];
         let mut last = std::time::Instant::now() - Duration::from_secs(1);
+        if directory {
+            return folder_transfer::run(&sftp, &cancel, &local_path, &remote_path, direction == "uploadDir", |done, size| {
+                transferred = done;
+                total = size;
+                if last.elapsed() >= Duration::from_millis(100) {
+                    progress(&app, &owner, &session_id, &transfer_id, done, size, "running", None);
+                    last = std::time::Instant::now();
+                }
+            }).await;
+        }
+        let mut buffer = vec![0u8; 65536];
         if direction == "upload" {
             let mut source = transfer_step(&cancel, tokio::fs::File::open(&local_path)).await?;
             total = transfer_step(&cancel, source.metadata()).await?.len();

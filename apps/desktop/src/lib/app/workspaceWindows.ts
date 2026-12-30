@@ -4,7 +4,11 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import type { OpenTabsStatePayload } from "@/lib/app/openTabsPersistence";
 import { notifyTabWindowsChanged } from "@/lib/tabs/tabWindowTransfer";
 
-const PREFIX = `workspace-window:${import.meta.env.DEV ? "development:" : ""}`;
+// The native runtime owns the storage namespace, including in debug-profile installers.
+let snapshotPrefix: string | undefined;
+async function getSnapshotPrefix(): Promise<string> {
+  return (snapshotPrefix ??= await invoke<string>("workspace_window_snapshot_prefix"));
+}
 
 export interface WorkspaceWindowSnapshot {
   kind: "workspace-window";
@@ -18,23 +22,26 @@ export interface WorkspaceWindowSnapshot {
 
 export async function listWorkspaceWindows(): Promise<WorkspaceWindowSnapshot[]> {
   if (!isTauriRuntime()) return [];
+  const prefix = await getSnapshotPrefix();
   const records = await invoke<unknown[]>("list_detached_tab_handoffs");
   return records.filter((record): record is WorkspaceWindowSnapshot => {
     if (!record || typeof record !== "object") return false;
     const value = record as Partial<WorkspaceWindowSnapshot>;
-    return value.kind === "workspace-window" && value.key === `${PREFIX}${value.windowLabel}` && Array.isArray(value.payload?.tabs);
+    return value.kind === "workspace-window" && typeof value.windowLabel === "string" && value.key === `${prefix}${value.windowLabel}` && Array.isArray(value.payload?.tabs);
   });
 }
 
 export async function loadWorkspaceWindow(): Promise<OpenTabsStatePayload | null> {
   const label = getCurrentWindow().label;
-  const record = await invoke<WorkspaceWindowSnapshot | null>("load_detached_tab_handoff", { tabId: `${PREFIX}${label}` });
-  return record?.kind === "workspace-window" ? record.payload : null;
+  const tabId = `${await getSnapshotPrefix()}${label}`;
+  const record = await invoke<WorkspaceWindowSnapshot | null>("load_detached_tab_handoff", { tabId });
+  return record?.kind === "workspace-window" && record.key === tabId && record.windowLabel === label ? record.payload : null;
 }
 
 export async function saveWorkspaceWindow(payload: OpenTabsStatePayload): Promise<void> {
   const window = getCurrentWindow();
-  const snapshot: WorkspaceWindowSnapshot = { kind: "workspace-window", key: `${PREFIX}${window.label}`, windowLabel: window.label, payload };
+  const key = `${await getSnapshotPrefix()}${window.label}`;
+  const snapshot: WorkspaceWindowSnapshot = { kind: "workspace-window", key, windowLabel: window.label, payload };
   try {
     const [position, size, scale, maximized] = await Promise.all([window.outerPosition(), window.innerSize(), window.scaleFactor(), window.isMaximized()]);
     snapshot.position = { x: position.x / scale, y: position.y / scale };

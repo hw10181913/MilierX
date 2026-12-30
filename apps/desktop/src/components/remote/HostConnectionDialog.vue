@@ -42,11 +42,19 @@ const monitor = defineModel<boolean>("monitor", { required: true });
 
 const protocol = computed(() => profile.value.protocol ?? "ssh");
 const ssh = computed(() => protocol.value === "ssh");
-const requiresWindows = computed(() => protocol.value === "rdp" || protocol.value === "vnc");
+const rdp = computed(() => protocol.value === "rdp");
+const vnc = computed(() => protocol.value === "vnc");
 const busy = computed(() => props.saving || props.testing);
 const hasSaved = computed(() => !!(props.saved?.password || props.saved?.passphrase));
-const passwordAuth = computed(() => usesPassword(profile.value.authMethod));
-const keyAuth = computed(() => usesKey(profile.value.authMethod));
+const passwordAuth = computed(() => rdp.value || vnc.value || (ssh.value && usesPassword(profile.value.authMethod)));
+const keyAuth = computed(() => ssh.value && usesKey(profile.value.authMethod));
+const usernameRequired = computed(() => ssh.value || (rdp.value && !!password.value));
+const passwordPlaceholder = computed(() => {
+  if (useSaved.value && props.saved?.password) return "已保存，可留空";
+  if (rdp.value) return "留空使用系统登录";
+  if (vnc.value) return "可在连接时输入";
+  return "输入登录密码";
+});
 const terminalType = computed({
   get: () => profile.value.terminalType ?? "xterm-256color",
   set: (type: NonNullable<HostProfile["terminalType"]>) => { profile.value.terminalType = type === "xterm-256color" ? undefined : type; },
@@ -91,6 +99,7 @@ function setDefaultMonitor(event: Event) {
   monitor.value = automatic;
 }
 function selectProtocol(event: Event) {
+  clearValidation();
   emit("protocol", (event.target as HTMLSelectElement).value as HostProtocol);
   current.value = "basic";
   if (body.value) body.value.scrollTop = 0;
@@ -166,6 +175,9 @@ function proceed(action: "test" | "save" | "connect") {
   const p = profile.value;
   if (!p.host.trim() || /\s/.test(p.host.trim())) return invalid("remote-host-address", "请输入 IP 地址或域名，地址中不能有空格。");
   if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535) return invalid("remote-host-port", "端口应为 1 到 65535 之间的整数。");
+  if (action !== "test" && rdp.value && password.value && !p.username.trim()) {
+    return invalid("remote-username", "填写 RDP 密码时，请同时填写用户名。");
+  }
   if (ssh.value) {
     if (!p.username.trim()) return invalid("remote-username", "请填写 SSH 用户名。");
     if (keyAuth.value && !p.keyPath.trim()) return invalid("remote-host-key", "请选择私钥文件。");
@@ -238,79 +250,89 @@ function proceed(action: "test" | "save" | "connect") {
                 </div>
               </div>
             </section>
-            <template v-if="ssh">
-              <section id="host-auth" tabindex="-1" aria-label="身份验证">
-                <div class="row">
-                  <label for="remote-auth">认证方式</label>
-                  <select id="remote-auth" v-model="profile.authMethod" @change="emit('authChange')">
-                    <option value="password">密码</option>
-                    <option value="key">私钥</option>
-                    <option value="key+password">私钥＋密码</option>
-                    <option value="agent">SSH Agent</option>
-                    <option value="keyboard-interactive">键盘交互（验证码 / MFA）</option>
-                    <option value="none">无凭据</option>
-                  </select>
-                </div>
-                <div class="row">
-                  <label for="remote-username">{{ passwordAuth ? "登录用户 / 登录密码" : "登录用户" }}</label>
-                  <div :class="passwordAuth ? 'pair login' : ''">
-                    <input id="remote-username" v-model="profile.username" aria-label="用户名" autocomplete="username" placeholder="用户名"
-                      :aria-invalid="invalidField === 'remote-username'" required spellcheck="false" />
-                    <div v-if="passwordAuth" class="secret">
-                      <input v-model="password" aria-label="密码" :type="showInputPassword ? 'text' : 'password'" autocomplete="off"
-                        :placeholder="useSaved && saved?.password ? '已保存，可留空' : '输入登录密码'" />
-                      <button type="button" class="icon" :aria-pressed="showInputPassword" :disabled="!password"
-                        :title="showInputPassword ? '隐藏输入的密码' : '显示输入的密码'" @click="showInputPassword = !showInputPassword">
-                        <component :is="showInputPassword ? EyeOff : Eye" />
-                      </button>
-                    </div>
+            <section v-if="protocol !== 'telnet'" id="host-auth" tabindex="-1" aria-label="身份验证">
+              <div v-if="ssh" class="row">
+                <label for="remote-auth">认证方式</label>
+                <select id="remote-auth" v-model="profile.authMethod" @change="emit('authChange')">
+                  <option value="password">密码</option>
+                  <option value="key">私钥</option>
+                  <option value="key+password">私钥＋密码</option>
+                  <option value="agent">SSH Agent</option>
+                  <option value="keyboard-interactive">键盘交互（验证码 / MFA）</option>
+                  <option value="none">无凭据</option>
+                </select>
+              </div>
+              <div class="row">
+                <label for="remote-username">{{ passwordAuth ? "登录用户 / 登录密码" : "登录用户" }}</label>
+                <div :class="passwordAuth ? 'pair login' : ''">
+                  <input id="remote-username" v-model="profile.username" aria-label="用户名" autocomplete="username" maxlength="4096"
+                    :placeholder="usernameRequired ? '用户名' : '用户名（可选）'" :aria-describedby="ssh ? undefined : 'desktop-auth-hint'"
+                    :aria-invalid="invalidField === 'remote-username'" :required="usernameRequired" spellcheck="false" />
+                  <div v-if="passwordAuth" class="secret">
+                    <input v-model="password" aria-label="密码" :type="showInputPassword ? 'text' : 'password'" autocomplete="off"
+                      :aria-describedby="ssh ? undefined : 'desktop-auth-hint'" :placeholder="passwordPlaceholder" />
+                    <button type="button" class="icon" :aria-pressed="showInputPassword" :disabled="!password"
+                      :title="showInputPassword ? '隐藏输入的密码' : '显示输入的密码'" @click="showInputPassword = !showInputPassword">
+                      <component :is="showInputPassword ? EyeOff : Eye" />
+                    </button>
                   </div>
-                </div>
-                <template v-if="keyAuth">
-                  <div class="row">
-                    <label for="remote-host-key">私钥路径</label>
-                    <div class="pair">
-                      <input id="remote-host-key" v-model="profile.keyPath" required placeholder="选择本机私钥文件"
-                        :aria-invalid="invalidField === 'remote-host-key'" spellcheck="false" />
-                      <button type="button" class="icon outlined" :disabled="!desktop" aria-label="选择私钥文件" title="选择私钥文件" @click="emit('pickKey')"><FileUp /></button>
-                    </div>
-                  </div>
-                  <div class="row">
-                    <label for="remote-passphrase">私钥口令</label>
-                    <input id="remote-passphrase" v-model="passphrase" type="password" autocomplete="off"
-                      :placeholder="useSaved && saved?.passphrase ? '已保存，可留空' : '如无口令可留空'" />
-                  </div>
-                </template>
-                <div v-if="(passwordAuth || keyAuth) && windowsDesktop" class="row">
-                  <span>凭据管理</span>
-                  <div class="grid min-w-0 gap-2">
-                    <div v-if="hasSaved" class="flex flex-wrap items-center gap-2">
-                      <label class="check mr-auto"><input v-model="useSaved" type="checkbox" />使用已保存的凭据</label>
-                      <button v-if="saved?.password" type="button" class="link" :disabled="revealingPassword"
-                        :aria-expanded="revealedPassword !== undefined" @click="emit('reveal')">{{ revealedPassword === undefined ? "查看密码" : "隐藏密码" }}</button>
-                      <button type="button" class="link text-destructive" @click="emit('forget')">移除已保存的凭据</button>
-                    </div>
-                    <input v-if="revealedPassword !== undefined" type="text" :value="revealedPassword" autocomplete="off" spellcheck="false" readonly aria-label="已保存的密码" />
-                    <label class="check"><input v-model="remember" type="checkbox" />{{ hasSaved ? "保存新输入的凭据" : "将凭据保存到 Windows 凭据管理器" }}</label>
-                    <small v-if="remember">连接成功后保存。选择「仅保存」会直接保存输入的凭据。</small>
-                    <small v-if="loadingCredentials" role="status">正在查询已保存的凭据…</small>
-                    <small v-if="credentialError" role="status">{{ credentialError }}</small>
-                  </div>
-                </div>
-                <p v-else-if="profile.authMethod === 'agent'" class="hint">使用本机 SSH Agent 中已加载的密钥。</p>
-                <p v-else-if="profile.authMethod === 'keyboard-interactive'" class="hint">连接时根据服务器提示输入密码、验证码或其他验证信息。</p>
-                <p v-else-if="profile.authMethod === 'none'" class="hint">仅适用于允许无凭据认证的 SSH 服务。</p>
-                <div v-if="desktop" class="row">
-                  <span>系统监控</span>
-                  <label class="check"><input v-model="monitor" type="checkbox" />本次连接后开启 Linux 系统监控</label>
-                </div>
-              </section>
-              <div class="block-group">
-                <div class="row">
-                  <label for="remote-note">主机备注<small>仅保存在本机</small></label>
-                  <textarea id="remote-note" v-model="profile.note" aria-label="主机备注" rows="2" maxlength="1000" placeholder="可填写用途、维护窗口等，请勿填写凭据" />
                 </div>
               </div>
+              <template v-if="keyAuth">
+                <div class="row">
+                  <label for="remote-host-key">私钥路径</label>
+                  <div class="pair">
+                    <input id="remote-host-key" v-model="profile.keyPath" required placeholder="选择本机私钥文件"
+                      :aria-invalid="invalidField === 'remote-host-key'" spellcheck="false" />
+                    <button type="button" class="icon outlined" :disabled="!desktop" aria-label="选择私钥文件" title="选择私钥文件" @click="emit('pickKey')"><FileUp /></button>
+                  </div>
+                </div>
+                <div class="row">
+                  <label for="remote-passphrase">私钥口令</label>
+                  <input id="remote-passphrase" v-model="passphrase" type="password" autocomplete="off"
+                    :placeholder="useSaved && saved?.passphrase ? '已保存，可留空' : '如无口令可留空'" />
+                </div>
+              </template>
+              <div v-if="(passwordAuth || keyAuth) && windowsDesktop" class="row">
+                <span>凭据管理</span>
+                <div class="grid min-w-0 gap-2">
+                  <div v-if="hasSaved" class="flex flex-wrap items-center gap-2">
+                    <label class="check mr-auto"><input v-model="useSaved" type="checkbox" />使用已保存的凭据</label>
+                    <button v-if="saved?.password" type="button" class="link" :disabled="revealingPassword"
+                      :aria-expanded="revealedPassword !== undefined" @click="emit('reveal')">{{ revealedPassword === undefined ? "查看密码" : "隐藏密码" }}</button>
+                    <button type="button" class="link text-destructive" @click="emit('forget')">移除已保存的凭据</button>
+                  </div>
+                  <input v-if="revealedPassword !== undefined" type="text" :value="revealedPassword" autocomplete="off" spellcheck="false" readonly aria-label="已保存的密码" />
+                  <label class="check"><input v-model="remember" type="checkbox" />{{ hasSaved ? "保存新输入的凭据" : "将凭据保存到 Windows 凭据管理器" }}</label>
+                  <small v-if="remember && rdp">启动远程桌面前保存。选择「仅保存」会直接保存输入的凭据。</small>
+                  <small v-else-if="remember">连接成功后保存。选择「仅保存」会直接保存输入的凭据。</small>
+                  <small v-if="loadingCredentials" role="status">正在查询已保存的凭据…</small>
+                  <small v-if="credentialError" role="status">{{ credentialError }}</small>
+                </div>
+              </div>
+              <p v-else-if="ssh && profile.authMethod === 'agent'" class="hint">使用本机 SSH Agent 中已加载的密钥。</p>
+              <p v-else-if="ssh && profile.authMethod === 'keyboard-interactive'" class="hint">连接时根据服务器提示输入密码、验证码或其他验证信息。</p>
+              <p v-else-if="ssh && profile.authMethod === 'none'" class="hint">仅适用于允许无凭据认证的 SSH 服务。</p>
+              <p v-if="rdp" id="desktop-auth-hint" class="hint text-muted-foreground">
+                用户名支持「域名\用户名」或「用户@域名」。密码留空可在 Windows 远程桌面登录。系统策略可能要求确认服务器身份或再次验证。
+                <span v-if="!windowsDesktop">请在 MilierX Windows 桌面版打开此连接。</span>
+              </p>
+              <p v-if="vnc" id="desktop-auth-hint" class="hint text-amber-700 dark:text-amber-300">
+                使用内置 VNC 客户端。用户名可选，密码可在连接时输入。请仅在可信网络或 VPN 中使用。
+              </p>
+              <div v-if="ssh && desktop" class="row">
+                <span>系统监控</span>
+                <label class="check"><input v-model="monitor" type="checkbox" />本次连接后开启 Linux 系统监控</label>
+              </div>
+            </section>
+            <div class="block-group">
+              <div class="row">
+                <label for="remote-note">主机备注<small id="remote-note-hint">仅保存在本机</small></label>
+                <textarea id="remote-note" v-model="profile.note" aria-label="主机备注" aria-describedby="remote-note-hint"
+                  rows="2" maxlength="1000" placeholder="可填写用途、维护窗口等，请勿填写凭据" />
+              </div>
+            </div>
+            <template v-if="ssh">
               <section id="host-connection" tabindex="-1" aria-label="连接设置">
                 <h3><Plug />连接设置</h3>
                 <div class="row">
@@ -355,7 +377,6 @@ function proceed(action: "test" | "save" | "connect") {
               </section>
             </template>
             <p v-else-if="protocol === 'telnet'" class="hint text-amber-700 dark:text-amber-300">Telnet 以明文传输输入和密码。仅在可信网络中使用，并按终端提示登录。</p>
-            <p v-else class="hint text-muted-foreground">{{ !windowsDesktop ? "请在 MilierX Windows 桌面版打开这项连接。" : protocol === "rdp" ? "在 Windows 远程桌面窗口中登录。" : "请安装 TigerVNC 或 TightVNC Viewer，并在客户端窗口中登录。" }}</p>
           </fieldset>
         </div>
       </div>
@@ -367,7 +388,7 @@ function proceed(action: "test" | "save" | "connect") {
         <button v-if="desktop" type="button" class="action outlined mr-auto" :disabled="busy || loadingCredentials" @click="proceed('test')"><Activity />测试连接</button>
         <button type="button" class="action" :disabled="busy" @click="emit('close')">取消</button>
         <button type="button" class="action" :class="desktop ? 'outlined' : 'primary'" :disabled="busy" @click="proceed('save')">仅保存</button>
-        <button v-if="desktop" type="submit" class="action primary" :disabled="busy || loadingCredentials || (requiresWindows && !windowsDesktop)">
+        <button v-if="desktop" type="submit" class="action primary" :disabled="busy || loadingCredentials || (rdp && !windowsDesktop)">
           <component :is="saving ? LoaderCircle : title === '添加主机' ? Check : Plug" :class="{ 'animate-spin': saving }" />
           {{ saving ? "正在处理…" : title === "添加主机" ? "保存并连接" : "连接" }}
         </button>

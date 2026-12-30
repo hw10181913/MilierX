@@ -79,8 +79,8 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="flex h-full min-h-0 flex-col border-l bg-background" data-remote-mcp-panel>
-    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3 text-sm font-medium">
-      <PlugZap class="h-4 w-4" />主机 MCP
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b bg-[var(--twb-surface)] px-3 text-sm font-medium">
+      <PlugZap class="h-4 w-4 text-[var(--twb-blue)]" />主机 MCP
       <button class="ml-auto rounded p-1 hover:bg-muted" title="刷新 MCP 状态" @click="refresh"><RefreshCw class="h-4 w-4" /></button>
       <button class="rounded p-1 hover:bg-muted" title="关闭主机 MCP" @click="emit('close')"><X class="h-4 w-4" /></button>
     </header>

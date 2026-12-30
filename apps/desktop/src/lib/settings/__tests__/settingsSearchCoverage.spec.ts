@@ -7,9 +7,12 @@ import { SETTINGS_SEARCH_DEFINITIONS, createShortcutSettingsSearchDefinitions, r
 import en from "@/i18n/locales/en";
 import zhCN from "@/i18n/locales/zh-CN";
 import { SHORTCUT_DEFINITIONS } from "@/lib/editor/shortcutRegistry";
+import { terminalSearchDefinitions, terminalShortcutLabel, terminalShortcuts } from "@/lib/settings/settingsNavigation";
 import { MCP_TOOL_OPTIONS } from "@/lib/mcp/mcpPolicySelection";
 import { SQL_VARIABLE_SYNTAX_KEYS } from "@/lib/sql/sqlVariableSyntax";
 import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
+import { hostColumns } from "@/lib/remote/hostTable";
+import { terminalColorLabels, terminalFonts, terminalPresets } from "@/lib/remote/terminalThemes";
 
 const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const root = resolve(src, "components/editor/EditorSettingsDialog.vue");
@@ -57,6 +60,7 @@ const auditedNonLiteralLabels: Record<string, string> = {
   executeModeLabel: "Translated settings.executeMode",
   "SQL_VARIABLE_SYNTAX_TOKENS[key] t(`settings.sqlVariableSyntax_${key}`)": "SQL_VARIABLE_SYNTAX_KEYS tested below",
   "t(definition.labelKey)": "SHORTCUT_DEFINITIONS tested below",
+  "shortcutLabel(definition)": "Workspace-specific SHORTCUT_DEFINITIONS tested in both locales below",
   "t(def.labelKey)": "APP_CUSTOM_UI_COLOR_DEFS tested below",
   "getToolbarVisibilityItemLabel(item)": "Toolbar controls and index share TOOLBAR_VISIBILITY_ITEMS",
   "t(tool.labelKey)": "MCP_TOOL_OPTIONS tested below",
@@ -73,6 +77,12 @@ const auditedNonLiteralLabels: Record<string, string> = {
   "Bearer Token": "Static MCP protocol alias tested below",
 };
 const unauditedLabels: string[] = [];
+// Literal Chinese labels are scoped to their own form. No user values are indexed.
+const literalControls: Record<string, readonly string[]> = {
+  "components/editor/NextcloudSyncPanel.vue": ["服务器地址", "用户 ID", "应用密码", "确认以云端快照恢复本机数据库连接、SQL 库和设置，并按标识合并主机配置。"],
+  "components/remote/TerminalPreferencesPanel.vue": ["label", "紧凑行高", "实时监控"],
+  "components/remote/TerminalAppearanceDialog.vue": ["配色方案 preset.label 自定义", "terminalColorLabels[key]", "终端字体 label", "字号（像素）", "回滚行数", "光标闪烁"],
+};
 
 interface AstNode {
   type: number;
@@ -107,7 +117,9 @@ function inspectSettingsTemplates(entry: string): Map<string, Set<string>> {
           const expression = expressions(node).trim().replace(/\s+/g, " ");
           const translated = translationKeys(expression);
           translated.forEach((key) => keys.add(key));
-          if (expression && !translated.length && !auditedNonLiteralLabels[expression]) unauditedLabels.push(`${relativePosix(file)}: ${expression}`);
+          if (expression && !translated.length && !auditedNonLiteralLabels[expression] && !literalControls[relativePosix(file)]?.includes(expression)) {
+            unauditedLabels.push(`${relativePosix(file)}: ${expression}`);
+          }
         }
         // Buttons with configuration roles are settings, not ordinary action buttons.
         const role = node.props?.find((prop) => prop.name === "role")?.value?.content;
@@ -167,6 +179,8 @@ describe("settings search template coverage", () => {
         "components/settings/McpAccessTree.vue",
         "components/settings/McpCapabilityBrowser.vue",
         "components/editor/SqlFormatterSettingsPanel.vue",
+        ...Object.keys(literalControls),
+        "components/layout/AppDownloadRoutePicker.vue",
         "components/grid/DataGridTypeColorSchemeDialog.vue",
       ]),
     );
@@ -194,6 +208,29 @@ describe("settings search template coverage", () => {
   it("uses unique result IDs, including canonical shortcut entries", () => {
     expect(new Set(definitions.map((definition) => definition.id)).size).toBe(definitions.length);
   });
+  it("links terminal display, host columns and monitoring to their own controls", () => {
+    const entries = resolveSettingsSearchEntries(definitions, { isWeb: false, visibleCategories: new Set(["terminal"]) }, (key) => key, categoryLabels);
+    const aliases = {
+      "terminal-display": [
+        "终端配色", "配色方案", "终端字体", "字号（像素）", "回滚行数", "光标闪烁", "自定义 ANSI 颜色",
+        ...Object.values(terminalColorLabels), ...Object.keys(terminalFonts), ...Object.values(terminalPresets).map((preset) => preset.label),
+      ],
+      "terminal-host-list": ["紧凑行高", "显示列", "主机监控", "实时监控", ...Object.values(hostColumns).map((name) => "显示" + name + "列")],
+    };
+    for (const [targetId, keywords] of Object.entries(aliases)) {
+      for (const query of keywords) {
+        expect(searchSettings(entries, query, "zh-CN").map((item) => item.targetId), query).toContain(targetId);
+      }
+    }
+  });
+  it("indexes the static Nextcloud account labels and opens its sync method", () => {
+    const entries = resolveSettingsSearchEntries(definitions, { isWeb: false, visibleCategories: new Set(["sync"]) }, (key) => key, categoryLabels);
+    for (const query of ["服务器地址", "用户 ID", "应用密码", "云端快照"]) {
+      expect(searchSettings(entries, query, "zh-CN")).toContainEqual(expect.objectContaining({
+        targetId: "sync-nextcloud", route: { syncMethodTab: "nextcloud" },
+      }));
+    }
+  });
 });
 
 const categories = [...new Set(definitions.map((definition) => definition.category))];
@@ -210,6 +247,33 @@ describe("settings search localization coverage", () => {
     it(`resolves every indexed translation key in ${locale}`, () => {
       const missing = [...indexedKeys].filter((key) => !key || typeof messageAt(messages, key) !== "string");
       expect(missing).toEqual([]);
+    });
+    it(`keeps shared MCP permissions searchable without indexing database tools in terminal settings in ${locale}`, () => {
+      const entries = resolveSettingsSearchEntries(
+        terminalSearchDefinitions(definitions, false),
+        { isWeb: false, visibleCategories: new Set(categories) },
+        (key) => String(messageAt(messages, key) ?? key),
+        categoryLabels,
+      );
+      expect(searchSettings(entries, "SQL", locale, Infinity)).toEqual([]);
+      expect(entries.some(entry => entry.route?.mcpCapabilityTarget?.kind === "tool")).toBe(false);
+      expect(entries.some(entry => entry.targetId === "mcp-capabilities")).toBe(true);
+      expect(entries.some(entry => entry.targetId === "mcp-http")).toBe(true);
+    });
+    it(`indexes the labels of the available terminal shortcuts in ${locale}`, () => {
+      const entries = resolveSettingsSearchEntries(
+        terminalSearchDefinitions(definitions, false),
+        { isWeb: false, visibleCategories: new Set(["shortcuts"]) },
+        (key) => String(messageAt(messages, key) ?? key),
+        categoryLabels,
+      );
+      expect(new Set(entries.map((entry) => entry.shortcutId))).toEqual(terminalShortcuts);
+      for (const shortcut of SHORTCUT_DEFINITIONS.filter((item) => terminalShortcuts.has(item.id))) {
+        const key = terminalShortcutLabel(shortcut.id, shortcut.labelKey);
+        const label = messageAt(messages, key);
+        expect(typeof label, key).toBe("string");
+        expect(searchSettings(entries, String(label), locale)).toContainEqual(expect.objectContaining({ title: label, shortcutId: shortcut.id }));
+      }
     });
     it(`finds MCP scope choices and custom tool rules with their authorization routes in ${locale}`, () => {
       for (const isWeb of [false, true]) {

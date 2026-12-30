@@ -1378,19 +1378,23 @@ fn apply_desktop_tray_icon_theme(app: &tauri::AppHandle, _icon_theme: DesktopIco
 pub(crate) fn apply_desktop_settings(app: &tauri::AppHandle, desktop_settings: &DesktopSettings) -> tauri::Result<()> {
     apply_debug_log_level(desktop_settings.debug_logging_enabled);
     apply_desktop_icon_theme(app, desktop_settings.icon_theme)?;
-    if should_setup_desktop_tray(std::env::consts::OS, desktop_settings.show_tray_icon, linux_appindicator_available())
-    {
-        if let Some(tray) = app.tray_by_id(DESKTOP_TRAY_ID) {
-            tray.set_visible(desktop_settings.show_tray_icon)?;
+    if let Some(tray) = app.tray_by_id(DESKTOP_TRAY_ID) {
+        tray.set_visible(desktop_settings.show_tray_icon)?;
+        if desktop_settings.show_tray_icon {
             apply_desktop_tray_icon_theme(app, desktop_settings.icon_theme)?;
-        } else if desktop_settings.show_tray_icon {
-            setup_desktop_tray(app, desktop_settings.icon_theme)?;
         }
+    } else if should_setup_desktop_tray(std::env::consts::OS, desktop_settings.show_tray_icon, linux_appindicator_available()) {
+        setup_desktop_tray(app, desktop_settings.icon_theme)?;
     }
     Ok(())
 }
 
 async fn shutdown_runtime_resources(app_handle: &tauri::AppHandle) {
+    #[cfg(windows)]
+    commands::remote_desktop::cleanup_rdp_files();
+    if let Some(vnc) = app_handle.try_state::<commands::remote_vnc::RemoteVnc>() {
+        vnc.cleanup_all();
+    }
     if let Some(remote) = app_handle.try_state::<commands::remote_workspace::RemoteWorkspace>() {
         remote.shutdown();
     }
@@ -2367,6 +2371,8 @@ pub fn run() {
         .manage(data_dir_resolution)
         .manage(CloseBehaviorState::new())
         .manage(commands::remote_workspace::RemoteWorkspace::default())
+        .manage(commands::remote_vnc::RemoteVnc::default())
+        .manage(commands::api_workbench::ApiWorkbench::default())
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
@@ -2390,6 +2396,8 @@ pub fn run() {
                 }
             }
             if payload.event() == PageLoadEvent::Started && is_workspace_window_label(webview.label()) {
+                webview.app_handle().state::<commands::api_workbench::ApiWorkbench>().cleanup_window(webview.label());
+                webview.app_handle().state::<commands::remote_vnc::RemoteVnc>().cleanup_window(webview.label());
                 webview
                     .app_handle()
                     .state::<commands::remote_workspace::RemoteWorkspace>()
@@ -2704,7 +2712,9 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::Destroyed = event {
+                window.app_handle().state::<commands::api_workbench::ApiWorkbench>().cleanup_window(window.label());
                 window.app_handle().state::<commands::remote_workspace::RemoteWorkspace>().close_window(window.label());
+                window.app_handle().state::<commands::remote_vnc::RemoteVnc>().cleanup_window(window.label());
                 window
                     .app_handle()
                     .state::<workspace_session::WorkspaceSessionState>()
@@ -2783,10 +2793,16 @@ pub fn run() {
             }
         })
         .invoke_handler(migration_gate::guard_handler(route_external_commands(tauri::generate_handler![
+            commands::api_workbench::api_workbench_send,
+            commands::api_workbench::api_workbench_cancel,
             commands::remote_workspace::milierx_terminal_open,
             commands::remote_workspace::milierx_terminal_test,
             commands::remote_tcp::milierx_host_probe,
             commands::remote_desktop::milierx_remote_desktop_open,
+            commands::remote_vnc::milierx_vnc_open,
+            commands::remote_vnc::milierx_vnc_write,
+            commands::remote_vnc::milierx_vnc_ack,
+            commands::remote_vnc::milierx_vnc_close,
             commands::remote_credentials::milierx_host_credentials_status,
             commands::remote_credentials::milierx_host_credentials_save,
             commands::remote_credentials::milierx_host_credentials_import_password,
@@ -2842,6 +2858,7 @@ pub fn run() {
             commands::prompt_template::set_ai_global_custom_instructions,
             commands::user_skills::list_user_skills,
             commands::user_skills::read_user_skills,
+            commands::app_settings::supports_duckdb_worker,
             commands::app_settings::load_desktop_settings,
             commands::app_settings::save_desktop_settings,
             commands::app_settings::load_max_agent_turns,
@@ -2894,6 +2911,7 @@ pub fn run() {
             commands::app_settings::save_global_search_settings,
             commands::app_settings::load_open_tabs_state,
             commands::app_settings::save_open_tabs_state,
+            commands::app_settings::workspace_window_snapshot_prefix,
             commands::app_settings::save_detached_tab_handoff,
             commands::app_settings::load_detached_tab_handoff,
             commands::app_settings::list_detached_tab_handoffs,

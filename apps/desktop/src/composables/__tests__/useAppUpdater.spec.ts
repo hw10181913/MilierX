@@ -321,7 +321,7 @@ describe("silent update lifecycle", () => {
     const updater = mount();
     if (raced) await updater.checkUpdates();
     mocks.downloadUpdate.mockRejectedValueOnce("UPDATE_BUSY");
-    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: { attempt_id: "other-window", version: cache.version, downloaded: 35, total: 100 } };
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: { attempt_id: "other-window", version: cache.version, downloaded: 35, total: 100, route: "mirror" } };
     mocks.getUpdateDownloadState
       .mockResolvedValueOnce(active)
       .mockResolvedValueOnce({ ...active, progress: { ...active.progress, downloaded: 70 } })
@@ -331,6 +331,7 @@ describe("silent update lifecycle", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(updater.isDownloadingUpdate.value).toBe(true);
     expect(updater.downloadProgress.value).toBe(35);
+    expect(updater.downloadRoute.value).toBe("mirror");
     expect(updater.downloadVersion.value).toBe(cache.version);
     expect(updater.updateCheckFailed.value).toBe(false);
     await vi.advanceTimersByTimeAsync(500);
@@ -773,12 +774,15 @@ describe("silent update lifecycle", () => {
     await vi.waitFor(() => expect(mocks.listen).toHaveBeenCalled());
     const callback = mocks.listen.mock.calls[0][1];
     const attempt = mocks.downloadUpdate.mock.calls[0][2];
-    callback({ payload: { downloaded: 90, total: 100, attempt_id: "old", version: "1.1.0" } });
+    callback({ payload: { downloaded: 90, total: 100, attempt_id: "old", version: "1.1.0", route: "direct" } });
     expect(updater.downloadProgress.value).toBeNull();
-    callback({ payload: { downloaded: 30, total: 100, attempt_id: attempt, version: "1.1.0" } });
+    expect(updater.downloadRoute.value).toBeUndefined();
+    callback({ payload: { downloaded: 30, total: 100, attempt_id: attempt, version: "1.1.0", route: "mixed" } });
     expect(updater.downloadProgress.value).toBe(30);
+    expect(updater.downloadRoute.value).toBe("mixed");
     pending.resolve(cache);
     await checking;
+    expect(updater.downloadRoute.value).toBeUndefined();
   });
   it("silently backs off after failed downloads at 1, 5 and 15 minutes", async () => {
     vi.useFakeTimers();

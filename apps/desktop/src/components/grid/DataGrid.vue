@@ -13274,6 +13274,7 @@ function releaseGridKeyboardOwnershipOnOutsideFocusIn(event: FocusEvent) {
 }
 
 function forwardSelectedGridKeyboardInput(event: KeyboardEvent) {
+  if (gridOwnsKeyboardAfterSelection && gridRef.value?.closest("[inert]")) return;
   if (gridOwnsKeyboardAfterSelection && dataGridDirectCellEditValue(event) === undefined) gridKeyboardNavigationPending = true;
   const root = gridRef.value;
   if (!gridOwnsKeyboardAfterSelection || event.defaultPrevented || !dataGridIsActive || !root || !currentSelectedCellPosition()) return;
@@ -13299,7 +13300,7 @@ function forwardSelectedGridKeyboardInput(event: KeyboardEvent) {
 
 function preventDuplicateSqlTextInput(event: InputEvent) {
   const root = gridRef.value;
-  if (!gridOwnsKeyboardAfterSelection || event.inputType !== "insertText" || !root || !currentSelectedCellPosition()) return;
+  if (!gridOwnsKeyboardAfterSelection || event.inputType !== "insertText" || !root || root.closest("[inert]") || !currentSelectedCellPosition()) return;
   if (event.target instanceof Node && root.contains(event.target)) return;
   event.preventDefault();
   event.stopImmediatePropagation();

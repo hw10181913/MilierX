@@ -5,7 +5,7 @@ use std::time::Duration;
 pub use super::update_cache::DownloadedUpdate;
 use super::{
     update_cache::{self, CacheRecord},
-    update_github::{self, GitHub},
+    update_download, update_github::{self, GitHub},
     update_portable,
 };
 pub use dbx_core::update::UpdateChannel;
@@ -18,9 +18,6 @@ use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "update-download-progress";
 const DOWNLOAD_CANCELED_ERROR: &str = "Download canceled by user.";
 const UPDATE_BUSY_ERROR: &str = "UPDATE_BUSY";
-const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_PORTABLE_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_PORTABLE_SIGNATURE_BYTES: usize = 64 * 1024;
 const UPDATER_SUPPORTED: bool = cfg!(all(target_os = "windows", not(target_vendor = "win7")));
 
 fn milierx_updater_builder(app: &AppHandle) -> UpdaterBuilder {
@@ -42,6 +39,7 @@ fn require_milierx_update_channel() -> Result<(), String> {
 pub struct UpdateDownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
+    pub route: &'static str,
     pub attempt_id: String,
     pub version: String,
 }
@@ -135,10 +133,11 @@ impl DownloadCancellation {
         Self { canceled, attempt_id, version, progress: Mutex::new(None) }
     }
 
-    fn emit_progress(&self, app: &AppHandle, downloaded: u64, total: Option<u64>) {
+    fn emit_progress(&self, app: &AppHandle, downloaded: u64, total: Option<u64>, route: &'static str) {
         let progress = UpdateDownloadProgress {
             downloaded,
             total,
+            route,
             attempt_id: self.attempt_id.clone(),
             version: self.version.clone(),
         };
@@ -550,6 +549,7 @@ pub async fn download_update(
     latest_version: String,
     attempt_id: String,
     release_tag: Option<String>,
+    accelerate: Option<bool>,
 ) -> Result<DownloadedUpdate, String> {
     require_milierx_update_channel()?;
 
@@ -574,15 +574,23 @@ pub async fn download_update(
         ).await??.filter(|offer| offer.version == version && offer.tag == expected_tag)
             .ok_or("Update version changed; check for updates again.")?;
         let release_url = offer.release_url();
-        let signature = download_asset(&github, offer.signature_id, MAX_PORTABLE_SIGNATURE_BYTES, None, &cancellation).await?;
-        let signature = String::from_utf8(signature).map_err(|_| "Update signature is not valid UTF-8.")?;
-        let bytes = download_asset(&github, offer.package_id, MAX_PORTABLE_ARCHIVE_BYTES, Some(&app), &cancellation).await?;
+        let gate = Mutex::new((UpdateDownloadProgressGate::default(), ""));
+        let transfer = update_download::download(&github, &offer, accelerate.unwrap_or(false), |n, total, route| {
+            let Ok(mut last) = gate.lock() else { return };
+            if last.0.should_emit(n, total) || last.1 != route {
+                last.1 = route;
+                cancellation.emit_progress(&app, n, total, route);
+            }
+        });
+        let (bytes, signature) = wait_for_download_step(
+            transfer, &cancellation, Duration::from_secs(15 * 60), "更新下载超时，请重试。".into(),
+        ).await??;
         let (ready, manifest, signature) = if portable_mode {
             update_portable::verify_portable_archive(&bytes, &signature, &version, std::env::consts::ARCH)?;
             (ReadyUpdate::Portable { archive: bytes, version: version.clone() }, None, Some(signature))
         } else {
             let manifest = serde_json::json!({
-                "version": version.to_string(), "url": GitHub::asset_url(offer.package_id), "signature": signature.trim(),
+                "version": version.to_string(), "url": GitHub::asset_url(offer.package.id), "signature": signature.trim(),
             });
             let update = with_update_channel(milierx_updater_builder(&app), channel)
                 .build().map_err(|e| e.to_string())?.restore_update(manifest.clone())
@@ -652,65 +660,6 @@ fn verify_installer(update: &Update, version: &Version, bytes: &[u8]) -> Result<
         return Err("Signed installer filename does not match the requested MilierX version.".into());
     }
     Ok(())
-}
-
-async fn download_asset(
-    github: &GitHub,
-    asset: u64,
-    max_bytes: usize,
-    progress_app: Option<&AppHandle>,
-    cancellation: &DownloadCancellation,
-) -> Result<Vec<u8>, String> {
-    let mut response = wait_for_download_step(
-        github.asset(asset),
-        cancellation,
-        DOWNLOAD_STALL_TIMEOUT,
-        "Timed out connecting to GitHub to download the update.".into(),
-    )
-    .await??;
-    let total = response.content_length();
-    if total.is_some_and(|total| total > max_bytes as u64) {
-        return Err(format!("Update asset exceeds the {max_bytes} byte limit."));
-    }
-
-    if let Some(app) = progress_app {
-        cancellation.emit_progress(app, 0, total);
-    }
-    let mut progress_gate = UpdateDownloadProgressGate::default();
-    progress_gate.should_emit(0, total);
-    let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(max_bytes as u64) as usize);
-
-    loop {
-        if cancellation.is_canceled() {
-            return Err(DOWNLOAD_CANCELED_ERROR.to_string());
-        }
-
-        let chunk_fut = response.chunk();
-        let chunk_res = wait_for_download_step(
-            chunk_fut,
-            cancellation,
-            DOWNLOAD_STALL_TIMEOUT,
-            "Download stalled: no data received for 15 seconds.".into(),
-        )
-        .await?;
-
-        let chunk = match chunk_res {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(_) => return Err("GitHub update download was interrupted.".into()),
-        };
-
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(format!("Update asset exceeds the {max_bytes} byte limit."));
-        }
-        bytes.extend_from_slice(&chunk);
-        if progress_gate.should_emit(bytes.len() as u64, total) {
-            if let Some(app) = progress_app {
-                cancellation.emit_progress(app, bytes.len() as u64, total);
-            }
-        }
-    }
-    Ok(bytes)
 }
 
 async fn wait_for_download_step<T>(
@@ -938,13 +887,12 @@ mod tests {
     fn cleanup_failure_does_not_leave_ready_state_or_block_new_attempts() {
         let state = PendingUpdateState::default();
         state.restore_ready(cached_fixture()).unwrap();
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        // A file in place of the cache root makes deletion fail on every platform.
-        std::fs::write(&root, b"not a directory").unwrap();
+        // Windows can report a non-directory parent as NotFound (already cleared).
+        // An embedded NUL deterministically exercises the cleanup error path.
+        let root = std::env::temp_dir().join("invalid\0root");
         assert!(state.discard_ready("cached-id", &root).is_err());
         assert!(state.take_ready("cached-id", "99.0.0").is_err());
         assert!(state.begin_download("test-attempt".into(), "99.0.0".into()).is_ok());
-        std::fs::remove_file(root).unwrap();
     }
 
     #[test]
@@ -1034,6 +982,7 @@ mod tests {
         let progress = super::UpdateDownloadProgress {
             downloaded: 70,
             total: Some(100),
+            route: "direct",
             attempt_id: attempt.attempt_id.clone(),
             version: attempt.version.clone(),
         };

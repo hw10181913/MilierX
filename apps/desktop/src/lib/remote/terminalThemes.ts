@@ -1,4 +1,6 @@
 import type { ITheme } from "@xterm/xterm";
+import { createSharedComposable } from "@vueuse/core";
+import { shallowRef } from "vue";
 
 export const terminalColorLabels = {
   background: "背景", foreground: "文字", cursor: "光标", selectionBackground: "选区",
@@ -101,6 +103,8 @@ export function readTerminalAppearance(): TerminalAppearance {
   try { return normalizeAppearance(JSON.parse(localStorage.getItem(storageKey) ?? "null")); }
   catch { return normalizeAppearance(null); }
 }
+
+export const useTerminalAppearance = createSharedComposable(() => shallowRef(readTerminalAppearance()));
 
 export function saveTerminalAppearance(value: Omit<TerminalAppearance, "display"> & { display?: TerminalDisplay }): TerminalAppearance {
   const normalized = normalizeAppearance({ ...value, display: value.display ?? readTerminalAppearance().display });

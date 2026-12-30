@@ -103,6 +103,22 @@ afterEach(() => {
 });
 
 describe("ConnectionTree Ctrl+F table search focus", () => {
+  it("does not intercept search when another workbench is active", () => {
+    const { root } = createTestEnvironment();
+    const source = compileConnectionTreeTestScript(["onWindowKeydown"]);
+    const sidebarShortcutTargetIsActive = vi.fn(() => false);
+    const handle = new Function("rootRef", "sidebarShortcutTargetIsActive", "pointerInsideTree", "localTableSearchFocusPending", `${source}; return onWindowKeydown;`)(
+      { value: root }, sidebarShortcutTargetIsActive, { value: false }, false,
+    );
+    const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true });
+    root.setAttribute("inert", "");
+    handle(event);
+    expect(sidebarShortcutTargetIsActive).not.toHaveBeenCalled();
+    root.removeAttribute("inert");
+    handle(event);
+    expect(sidebarShortcutTargetIsActive).toHaveBeenCalledOnce();
+  });
+
   describe("Scenario 1: Routine-only schema", () => {
     it("falls back to global search when schema only contains routines in simple mode", async () => {
       const env = createTestEnvironment({ sidebarTableSearchEnabled: true, sidebarObjectDisplay: "simple" });

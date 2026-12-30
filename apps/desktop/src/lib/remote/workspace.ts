@@ -49,14 +49,16 @@ export interface HostWorkspace {
 export const DEFAULT_HOST_GROUP = "默认分组";
 
 export function terminalConnectionFields(profile?: HostProfile, password = "", passphrase = "", useSaved = false) {
-  const ssh = profile && (profile.protocol ?? "ssh") === "ssh" ? profile : undefined;
+  // Non-SSH port checks and Telnet sessions need only the endpoint. Desktop
+  // logins use their own protocol-specific connection command.
+  if (profile?.protocol && profile.protocol !== "ssh") return { host: profile.host, port: profile.port };
   return {
     host: profile?.host, port: profile?.port, username: profile?.username,
     authMethod: profile?.authMethod, keyPath: profile?.keyPath, password, passphrase,
     savedProfileId: useSaved ? profile?.id : undefined,
-    ...(ssh?.connectTimeoutMs !== undefined && { connectTimeoutMs: ssh.connectTimeoutMs }),
-    ...(ssh?.keepaliveIntervalMs !== undefined && { keepaliveIntervalMs: ssh.keepaliveIntervalMs }),
-    ...(ssh?.terminalType !== undefined && { terminalType: ssh.terminalType }),
+    ...(profile?.connectTimeoutMs !== undefined && { connectTimeoutMs: profile.connectTimeoutMs }),
+    ...(profile?.keepaliveIntervalMs !== undefined && { keepaliveIntervalMs: profile.keepaliveIntervalMs }),
+    ...(profile?.terminalType !== undefined && { terminalType: profile.terminalType }),
   };
 }
 export interface TerminalEvent {
@@ -70,6 +72,7 @@ export interface RemoteEntry {
   name: string;
   isDir: boolean;
   isSymlink: boolean;
+  mode?: number | null;
   size: number;
   modified: number | null;
 }
@@ -128,15 +131,31 @@ function parseProfile(value: unknown, recoverStoredOptions: boolean): HostProfil
   const selected = protocol as HostProtocol;
   const port = p.port == null || p.port === "" ? hostProtocols[selected].port : typeof p.port === "number" || typeof p.port === "string" ? Number(p.port) : NaN;
   if (!id || !host || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("无效的主机地址或端口。");
-  // Persist an explicit allowlist: never serialize the connection form or secrets.
-  if (selected !== "ssh") {
-    return { id, name: profileText(p.name, host), group: profileText(p.group, DEFAULT_HOST_GROUP), host, port, protocol: selected, username: "", authMethod: "none", keyPath: "" };
-  }
-  const profile: HostProfile = { id, name: profileText(p.name, host), group: profileText(p.group, DEFAULT_HOST_GROUP), host, port, username: profileText(p.username, "root"), authMethod: hostAuthMethod(p.authMethod), keyPath: profileText(p.keyPath) };
   // Reject invalid edits before saving. When reading old data, recover valid fields independently.
   function invalid(message: string) {
     if (!recoverStoredOptions) throw new Error(message);
   }
+  // Persist an explicit allowlist: never serialize the connection form or secrets.
+  const profile: HostProfile = {
+    id, name: profileText(p.name, host), group: profileText(p.group, DEFAULT_HOST_GROUP), host, port,
+    username: "", authMethod: "none", keyPath: "",
+  };
+  if (p.note !== undefined) {
+    const note = typeof p.note === "string" ? p.note.replace(/\r\n?/g, "\n") : null;
+    if (note === null || note.length > 1000 || /\p{Cc}/u.test(note.replace(/[\t\n]/g, ""))) invalid("主机备注最多 1000 个字符，不能包含特殊控制字符。");
+    else if (note.trim()) profile.note = note;
+  }
+  if (selected !== "ssh") {
+    profile.protocol = selected;
+    if (selected === "rdp" || selected === "vnc") {
+      profile.username = profileText(p.username);
+      profile.authMethod = "password";
+    }
+    return profile;
+  }
+  profile.username = profileText(p.username, "root");
+  profile.authMethod = hostAuthMethod(p.authMethod);
+  profile.keyPath = profileText(p.keyPath);
   if (p.environment !== undefined && p.environment !== "") {
     const environment = sshEnvironments.find(value => value === p.environment);
     if (environment) profile.environment = environment;
@@ -146,11 +165,6 @@ function parseProfile(value: unknown, recoverStoredOptions: boolean): HostProfil
     const terminalType = sshTerminalTypes.find(value => value === p.terminalType);
     if (terminalType) profile.terminalType = terminalType;
     else invalid("请选择有效的终端类型。");
-  }
-  if (p.note !== undefined) {
-    const note = typeof p.note === "string" ? p.note.replace(/\r\n?/g, "\n") : null;
-    if (note === null || note.length > 1000 || /\p{Cc}/u.test(note.replace(/[\t\n]/g, ""))) invalid("主机备注最多 1000 个字符，不能包含特殊控制字符。");
-    else if (note.trim()) profile.note = note;
   }
   if (p.sftpPath !== undefined && p.sftpPath !== "" && p.sftpPath !== ".") {
     if (typeof p.sftpPath === "string" && p.sftpPath.startsWith("/") && p.sftpPath.length <= 4096 && !/\p{Cc}/u.test(p.sftpPath)) profile.sftpPath = p.sftpPath;
@@ -299,12 +313,14 @@ export const remoteInvoke = <T>(command: string, args: Record<string, unknown> =
 
 export type CredentialStatus = { password: boolean; passphrase: boolean };
 export function credentialScope(profile: HostProfile) {
+  const { protocol } = profile;
+  const desktop = protocol === "rdp" || protocol === "vnc";
   return {
     profileId: profile.id,
     host: profile.host.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
     port: Number(profile.port),
     username: profile.username.trim(),
-    authMethod: profile.authMethod,
-    keyPath: usesKey(profile.authMethod) ? profile.keyPath.trim() : "",
+    authMethod: desktop ? protocol : profile.authMethod,
+    keyPath: !desktop && usesKey(profile.authMethod) ? profile.keyPath.trim() : "",
   };
 }

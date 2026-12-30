@@ -1,0 +1,83 @@
+{
+  "info": {
+    "name": "MilierX 本地接口示例",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "先从项目目录运行 node examples/api-workbench/server.mjs，再运行集合。所有请求发送到本机回环地址，示例不写入数据。"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:18326",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "查询项目列表",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/projects?limit=2"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"请求成功\", () => pm.response.to.have.status(200));",
+              "pm.test(\"响应类型为 JSON\", () => pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\"));",
+              "pm.test(\"返回两个项目\", function () {",
+              "  const data = pm.response.json();",
+              "  pm.expect(data.items).to.have.lengthOf(2);",
+              "  pm.expect(data.items[0].name).to.eql(\"MilierX\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "查看项目详情",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/projects/17"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"请求成功\", () => pm.response.to.have.status(200));",
+              "pm.test(\"项目已就绪\", function () {",
+              "  const project = pm.response.json();",
+              "  pm.expect(project.id).to.eql(17);",
+              "  pm.expect(project.ready).to.be.true;",
+              "});",
+              "pm.test(\"在 5 秒内响应\", () => pm.expect(pm.response.responseTime).to.be.below(5000));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "验证项目不存在",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/projects/999"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"不存在的项目返回 404\", () => pm.response.to.have.status(404));",
+              "pm.test(\"返回明确的错误代码\", () => pm.expect(pm.response.json().error).to.eql(\"PROJECT_NOT_FOUND\"));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

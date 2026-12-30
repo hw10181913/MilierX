@@ -55,6 +55,7 @@ export function assertUpdateSafe(): void {
 // persist() callback are allowed. Everything else is rejected fail-closed.
 const PREPARATION_ALLOWED_COMMANDS = new Set([
   "save_open_tabs_state",
+  "workspace_window_snapshot_prefix",
   "save_detached_tab_handoff",
   "load_detached_tab_handoff",
   "save_tab_result_snapshot",

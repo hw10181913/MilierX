@@ -38,7 +38,11 @@ import {
   Terminal,
   SquareTerminal,
   NotebookPen,
+  FileUp,
+  Play,
+  SlidersHorizontal,
 } from "@lucide/vue";
+import { workbenches, type ApiToolbarAction, type WorkbenchMode } from "./workbenchNavigation";
 import type { LibraryKind } from "@/lib/remote/terminalLibrary";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -72,7 +76,7 @@ const GithubIcon = {
 const props = defineProps<{
   isDark: boolean;
   themeMode: AppThemeMode;
-  workspaceMode?: "database" | "remote";
+  workspaceMode?: WorkbenchMode;
   workspaceWindowLabel?: string;
   workspaceWindowTargets?: Array<{ label: string; title: string }>;
   workspaceWindowNames?: Readonly<Record<string, string>>;
@@ -110,6 +114,7 @@ const emit = defineEmits<{
   "expand-sidebar": [];
   "new-connection": [];
   "new-query": [];
+  "api-action": [action: ApiToolbarAction];
   "open-sql-editor-file": [];
   "set-theme-mode": [mode: AppThemeMode];
   "toggle-ai": [];
@@ -141,23 +146,33 @@ const { toast } = useToast();
 
 const settingsStore = useSettingsStore();
 const CONSOLIDATE_WORKSPACE_WINDOWS = "__consolidate-workspace-windows__";
-const isTerminalWorkspace = computed(() => props.workspaceMode === "remote");
+const workspace = computed(() => workbenches.find(({ mode }) => mode === props.workspaceMode) ?? workbenches[0]);
+const isDatabaseWorkspace = computed(() => workspace.value.mode === "database");
+const isTerminalWorkspace = computed(() => workspace.value.mode === "remote");
+const isApiWorkspace = computed(() => workspace.value.mode === "api");
+const apiTools = [
+  { action: "new", label: "新建请求", icon: FilePlus2 },
+  { action: "import", label: "导入集合", icon: FileUp },
+  { action: "export", label: "导出集合", icon: FileDown },
+  { action: "environments", label: "环境管理", icon: SlidersHorizontal },
+  { action: "runner", label: "运行集合", icon: Play },
+] as const;
 const library = defineModel<LibraryKind>("library");
 const libraryTools = [
   { kind: "command", label: "命令管理", icon: SquareTerminal },
   { kind: "note", label: "笔记", icon: NotebookPen },
 ] as const;
 const terminalPrimaryKeys = ["newConnection", "newQuery"] as const;
-const terminalRightKeys = new Set<string>(["checkUpdates", "alwaysOnTop", "theme", "github"]);
+const sharedRightKeys = new Set<string>(["checkUpdates", "alwaysOnTop", "theme", "github"]);
 const toolbarItems = computed(() => settingsStore.editorSettings.toolbarItems);
 const orderedToolbarKeys = computed(() => ({
-  primary: isTerminalWorkspace.value ? terminalPrimaryKeys : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "left").filter((key) =>
+  primary: isApiWorkspace.value ? [] : isTerminalWorkspace.value ? terminalPrimaryKeys : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "left").filter((key) =>
     !isToolbarMenuItem(key) || toolbarItems.value.pinnedMenuItems.includes(key)),
-  menu: isTerminalWorkspace.value ? [] : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "menu"),
-  right: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "right").filter((key) => !isTerminalWorkspace.value || terminalRightKeys.has(key)),
-  controls: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "controls"),
+  menu: isDatabaseWorkspace.value ? toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "menu") : [],
+  right: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "right").filter((key) => isDatabaseWorkspace.value || sharedRightKeys.has(key)),
+  controls: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "controls").filter((key) => !isApiWorkspace.value || key !== "settings"),
 }));
-watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
+watch([orderedToolbarKeys, workspace], resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
@@ -171,7 +186,7 @@ function workspaceWindowName(label: string) {
 }
 const workspaceWindowCaption = computed(() => (isDesktop && props.workspaceWindowLabel ? workspaceWindowName(props.workspaceWindowLabel) : ""));
 const workspaceWindowMenuVisible = computed(() => {
-  if (isTerminalWorkspace.value || !isDesktop || !props.workspaceWindowLabel) return false;
+  if (!isDatabaseWorkspace.value || !isDesktop || !props.workspaceWindowLabel) return false;
   if (props.workspaceWindowLabel === "main" && !settingsStore.editorSettings.crossWindowTabDragPreviewEnabled) return false;
   return props.workspaceWindowLabel !== "main" || (props.workspaceWindowTargets?.length ?? 0) > 0;
 });
@@ -308,7 +323,7 @@ const toolbarEl = ref<HTMLElement>();
 const toolbarCollapsed = ref(false);
 let primaryToolbarExpandedRequiredWidth: number | null = null;
 const pluginCenterGroup = shallowRef<HTMLElement | null>(null);
-const showPluginCenterShortcuts = computed(() => !isTerminalWorkspace.value && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === "plugin-center");
+const showPluginCenterShortcuts = computed(() => isDatabaseWorkspace.value && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === "plugin-center");
 const shouldReserveTrafficLightInset = computed(() => shouldReserveMacTrafficLightInset(isMac, isFullscreen.value, isDesktop));
 
 function checkToolbarWidth() {
@@ -442,7 +457,7 @@ const collapsibleRightItemDefs = computed(() => {
     });
   }
   const order = orderedToolbarKeys.value.right;
-  if (isTerminalWorkspace.value) return orderToolbarItems(items.filter(({ key }) => terminalRightKeys.has(key)), order, (item) => item.key);
+  if (!isDatabaseWorkspace.value) return orderToolbarItems(items.filter(({ key }) => sharedRightKeys.has(key)), order, (item) => item.key);
   const unchanged = order.every((key, index) => key === TOOLBAR_ITEM_GROUPS.right[index]);
   return unchanged ? items : orderToolbarItems(items, order, (item) => item.key);
 });
@@ -865,10 +880,10 @@ function buildDatabaseToolbarMenuItems(includeVisiblePrimaryItems: boolean): Too
 }
 
 function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
-  const items = isTerminalWorkspace.value ? [] : buildDatabaseToolbarMenuItems(includeVisiblePrimaryItems);
-  if (!isTerminalWorkspace.value && toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: newConnectionLabel.value, icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
-  if (!isTerminalWorkspace.value && toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: newQueryLabel.value, icon: FilePlus2, action: () => emit("new-query"), disabled: false });
-  if (toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
+  const items = isDatabaseWorkspace.value ? buildDatabaseToolbarMenuItems(includeVisiblePrimaryItems) : [];
+  if (isDatabaseWorkspace.value && toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: newConnectionLabel.value, icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
+  if (isDatabaseWorkspace.value && toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: newQueryLabel.value, icon: FilePlus2, action: () => emit("new-query"), disabled: false });
+  if (!isApiWorkspace.value && toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
   if (toolbarItems.value.logout === false && props.showLogout) items.push({ value: "logout", label: t("auth.logout"), icon: LogOut, action: () => emit("logout"), disabled: false });
 
   for (const item of overflowRightMenuItems.value) {
@@ -956,8 +971,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
     <WindowControls v-if="showControls" :is-maximized="isMaximized" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="close" />
   </header>
 
-  <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b shrink-0 overflow-hidden" role="group" :aria-label="isTerminalWorkspace ? '终端工作台工具' : '数据库工作台工具'" :data-workspace-actions="isTerminalWorkspace ? 'remote' : 'database'" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
-    <Tooltip v-if="showSidebarExpand && !isTerminalWorkspace">
+  <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b shrink-0 overflow-hidden" role="group" :aria-label="workspace.label + '工具'" :data-workspace-actions="workspace.mode" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
+    <Tooltip v-if="showSidebarExpand && isDatabaseWorkspace">
       <TooltipTrigger as-child>
         <Button variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :aria-label="t('sidebar.expand')" @click="emit('expand-sidebar')">
           <ChevronsRight class="h-4 w-4" />
@@ -1002,10 +1017,26 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
         <component :is="menuAction.icon" class="size-3.5" />
       </Button>
     </template>
+    <template v-if="isApiWorkspace">
+      <Button
+        v-for="tool in apiTools"
+        :key="tool.action"
+        type="button"
+        variant="ghost"
+        size="sm"
+        :class="toolbarTextButtonClass"
+        :data-api-action="tool.action"
+        :title="tool.action === 'new' ? formatShortcutTooltip(tool.label, settingsStore.editorSettings.shortcuts.newQuery) : tool.label"
+        @click="emit('api-action', tool.action)"
+      >
+        <component :is="tool.icon" class="size-3.5" />
+        <span :class="tool.action === 'new' ? 'max-[380px]:sr-only' : 'max-[580px]:sr-only'">{{ tool.label }}</span>
+      </Button>
+    </template>
     <template v-if="isTerminalWorkspace">
       <span aria-hidden="true" class="mx-1 h-4 border-l" />
       <Button v-for="tool in libraryTools" :key="tool.kind" type="button" variant="ghost" size="sm"
-        :class="toolbarTextButtonClass" class="aria-pressed:bg-emerald-500/10 aria-pressed:text-emerald-700 dark:aria-pressed:text-emerald-400"
+        :class="toolbarTextButtonClass" :data-library="tool.kind"
         :aria-pressed="library === tool.kind" :title="tool.label"
         @click="library = library === tool.kind ? undefined : tool.kind">
         <component :is="tool.icon" class="size-3.5" /><span class="max-[580px]:sr-only">{{ tool.label }}</span>
@@ -1052,7 +1083,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </span>
     </div>
 
-    <Dialog v-if="!isTerminalWorkspace" :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
+    <Dialog v-if="isDatabaseWorkspace" :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
       <DialogContent>
         <DialogHeader class="pr-8">
           <DialogTitle class="wrap-anywhere">{{ t("contextMenu.renameWorkspaceWindow", { name: workspaceWindowRenameTarget ? workspaceWindowName(workspaceWindowRenameTarget) : "" }) }}</DialogTitle>
@@ -1076,7 +1107,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 
     <!-- Right-side items wrapped in overflow-aware container -->
     <div ref="rightWrapper" data-toolbar-right-actions class="flex min-w-0 items-center gap-0.5 overflow-hidden">
-      <PluginShortcutToolbar v-if="!isTerminalWorkspace && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'toolbar'" @layout-change="handlePluginToolbarLayout" /><template v-for="toolbarKey in orderedToolbarKeys.right" :key="toolbarKey"
+      <PluginShortcutToolbar v-if="isDatabaseWorkspace && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'toolbar'" @layout-change="handlePluginToolbarLayout" /><template v-for="toolbarKey in orderedToolbarKeys.right" :key="toolbarKey"
         ><template v-if="toolbarKey === 'checkUpdates' && showToolbarUpdateEntry">
           <Tooltip>
             <TooltipTrigger as-child>
@@ -1314,11 +1345,39 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </Tooltip></template
     >
 
-    <RecentClosedTabsDialog v-if="!isTerminalWorkspace && showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
+    <RecentClosedTabsDialog v-if="isDatabaseWorkspace && showRecentClosedTabs" v-model:open="showRecentClosedTabs" />
   </div>
 </template>
 
 <style scoped>
+[data-workspace-header] :deep([aria-controls="terminal-workbench"][aria-current=page]) {
+  color: light-dark(#087862, #5de3b7);
+}
+[data-workspace-header] :deep([aria-controls="api-workbench"][aria-current=page]) {
+  color: light-dark(#2265b0, #80bdff);
+}
+[data-workspace-header] :deep(:is([aria-controls="terminal-workbench"], [aria-controls="api-workbench"])[aria-current=page]) {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.app-toolbar:is([data-workspace-actions=remote], [data-workspace-actions=api]) {
+  background: color-mix(in srgb, var(--background) 96%, #558bc1);
+}
+.app-toolbar[data-workspace-actions=remote] :deep([data-toolbar-item="newConnection"] svg) { color: light-dark(#087862, #5de3b7); }
+.app-toolbar[data-workspace-actions=remote] :deep([data-toolbar-item="newQuery"] svg) { color: light-dark(#a55a06, #ffc06c); }
+.app-toolbar [data-api-action] :deep(svg) { color: light-dark(#2265b0, #80bdff); }
+.app-toolbar [data-api-action=runner] :deep(svg) { color: light-dark(#087862, #5de3b7); }
+.app-toolbar [data-api-action=import] :deep(svg) { color: light-dark(#087862, #5de3b7); }
+.app-toolbar [data-api-action=export] :deep(svg) { color: light-dark(#a55a06, #ffc06c); }
+.app-toolbar [data-api-action=environments] :deep(svg) { color: light-dark(#7548bd, #bf9aff); }
+.app-toolbar [data-library=command] { --library-color: light-dark(#2265b0, #80bdff); }
+.app-toolbar [data-library=note] { --library-color: light-dark(#7548bd, #bf9aff); }
+.app-toolbar [data-library] :deep(svg) { color: var(--library-color); }
+.app-toolbar [data-library][aria-pressed=true] {
+  background: color-mix(in srgb, var(--library-color) 11%, transparent);
+  color: var(--library-color);
+}
+
 .app-toolbar :deep(button[data-right-toolbar-label]) {
   width: auto;
   min-width: 2rem;

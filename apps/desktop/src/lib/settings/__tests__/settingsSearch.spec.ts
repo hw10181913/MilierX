@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SETTINGS_SEARCH_DEFINITIONS,
   TOOLBAR_VISIBILITY_ITEMS,
@@ -14,10 +14,14 @@ import {
 
 const categoryLabels = {
   editor: "Editor",
+  execution: "SQL Execution",
   formatter: "SQL Formatter",
   appearance: "Appearance",
+  workspace: "Database Workspace",
   navigation: "Navigation",
   data: "Data",
+  transfer: "Import and export",
+  terminal: "Terminal",
   backups: "Backups",
   tunnels: "Tunnels",
   shortcuts: "Shortcuts",
@@ -52,7 +56,7 @@ describe("settings search", () => {
 
   it("finds connection tab colors by their Chinese label", () => {
     const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => (key === "settings.colorizeConnectionTabs" ? "按连接颜色区分标签页" : key), categoryLabels);
-    expect(searchSettings(entries, "连接颜色", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "appearance-connection-tab-colors", category: "appearance", targetId: "appearance" })]));
+    expect(searchSettings(entries, "连接颜色", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "appearance-connection-tab-colors", category: "workspace", targetId: "workspace" })]));
   });
 
   const definitions: readonly SettingsSearchDefinition[] = [
@@ -180,10 +184,94 @@ describe("settings search", () => {
     expect(withSqlServer.map((entry) => entry.id)).toContain("editor-sqlserver-space-completion");
   });
 
-  it("indexes the global connection/query timeouts under editor settings (#13233)", () => {
-    // 全局超时现已在设置页展示（issue #13233），设置搜索需要索引这两个控件。
-    expect(SETTINGS_SEARCH_DEFINITIONS.map((definition) => definition.id)).toContain("editor-global-connect-timeout");
-    expect(SETTINGS_SEARCH_DEFINITIONS.map((definition) => definition.id)).toContain("editor-global-query-timeout");
+  it("indexes the global connection/query timeouts under execution settings (#13233)", () => {
+    for (const id of ["editor-global-connect-timeout", "editor-global-query-timeout", "editor-table-hover-lookup-mode"]) {
+      expect(SETTINGS_SEARCH_DEFINITIONS.find((entry) => entry.id === id)).toMatchObject({ category: "execution", targetId: "execution" });
+    }
+  });
+
+  it("resolves new category links and keeps specific anchors when moving controls", () => {
+    for (const category of ["workspace", "execution", "transfer", "terminal"]) expect(resolveSettingsCategory(category)).toBe(category);
+    const expected = [
+      ["appearance-grid-font", "data", "data"],
+      ["appearance-welcome-page", "workspace", "welcome-page-settings"],
+      ["appearance-connection-icon-style", "workspace", "workspace"],
+      ["data-csv-quote-mode", "transfer", "transfer"],
+      ["data-dameng-client-bin-dir", "transfer", "data-dameng-client-bin-dir"],
+    ];
+    for (const [id, category, targetId] of expected) {
+      expect(SETTINGS_SEARCH_DEFINITIONS.find((entry) => entry.id === id)).toMatchObject({ category, targetId });
+    }
+  });
+
+  it("indexes only controls that the platform and running desktop build support", () => {
+    const ids = (isWeb: boolean, available: boolean) => new Set(resolveSettingsSearchEntries(
+      SETTINGS_SEARCH_DEFINITIONS,
+      { isWeb, visibleCategories: allCategories, hasDuckDbWorker: available, hasMcpBinPath: available },
+      translate, categoryLabels,
+    ).map(entry => entry.id));
+    try {
+      vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+      const windows = ids(false, false);
+      const fullBuild = ids(false, true);
+      const browser = ids(true, true);
+      for (const key of ["appearance-icons", "data-duckdb", "appearance-font-smoothing"]) {
+        expect(fullBuild.has(key), key).toBe(false);
+      }
+      for (const key of ["data-duckdb-process-limit", "mcp-bin-path"]) {
+        expect(windows.has(key), key).toBe(false);
+        expect(fullBuild.has(key), key).toBe(true);
+        expect(browser.has(key), key).toBe(false);
+      }
+      for (const key of ["appearance-cross-window-tabs", "navigation-open-tables-in-detached-window", "ai-cli", "updates-mcp"]) {
+        expect(windows.has(key), key).toBe(true);
+        expect(browser.has(key), key).toBe(false);
+      }
+      vi.stubGlobal("navigator", { userAgent: "Macintosh" });
+      expect(ids(false, false).has("appearance-font-smoothing")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("follows unsaved parent switches when searching for conditional child controls", () => {
+    const visible = (on: boolean) => new Set(resolveSettingsSearchEntries(
+      SETTINGS_SEARCH_DEFINITIONS,
+      {
+        isWeb: false, visibleCategories: allCategories,
+        draft: {
+          confirmUnsavedSqlClose: on, resultTabNamingMode: on ? "source" : "ordinal",
+          dataGridFilterEditorView: on ? "text" : "quick", dataGridOrderByVisible: on,
+          dataGridCrosshairHighlight: on, dataGridStripedRows: on,
+        },
+      },
+      translate, categoryLabels,
+    ).map(entry => entry.id));
+    const enabled = visible(true);
+    const disabled = visible(false);
+    for (const key of ["editor-app-close-unsaved-tabs", "result-source-database-name", "result-tab-prefer-comments",
+      "data-data-grid-keep-filter-editor-expanded", "data-data-grid-where-ratio",
+      "data-data-grid-crosshair-row-bg", "data-data-grid-crosshair-col-bg", "data-data-grid-zebra-row-bg"]) {
+      expect(enabled.has(key), key).toBe(true);
+      expect(disabled.has(key), key).toBe(false);
+    }
+    expect(disabled.has("editor-unsaved-close")).toBe(true);
+  });
+
+  it("shows the application route separately from the driver source only on Windows desktop", () => {
+    const entries = (isWeb: boolean) =>
+      resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb, visibleCategories: new Set(["updates"]) }, translate, categoryLabels);
+    const route = (isWeb: boolean) => entries(isWeb).find((item) => item.id === "updates-route");
+    try {
+      vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+      expect(route(false)).toMatchObject({ targetId: "updates-route", title: "updates.appDownloadRoute" });
+      expect(route(true)).toBeUndefined();
+      vi.stubGlobal("navigator", { userAgent: "Linux" });
+      expect(route(false)).toBeUndefined();
+      expect(entries(false).some((item) => item.id === "updates-source")).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("indexes the multi-statement default view and its settings control", () => {
@@ -214,7 +302,7 @@ describe("settings search", () => {
     expect(SETTINGS_SEARCH_DEFINITIONS).toContainEqual(
       expect.objectContaining({
         id: "data-export-file-name-source",
-        category: "data",
+        category: "transfer",
         titleKey: "settings.queryResultExportFileNameSource",
         descriptionKey: "settings.queryResultExportFileNameSourceDescription",
         targetId: "data-export-file-name-source",
@@ -363,9 +451,9 @@ describe("settings search", () => {
 
     expect(definitions).toHaveLength(TOOLBAR_VISIBILITY_ITEMS.length);
     expect(definitions.map((definition) => definition.id)).toEqual(TOOLBAR_VISIBILITY_ITEMS.map((item) => `appearance-toolbar-${item.key}`));
-    expect(definitions).toContainEqual({ id: "appearance-toolbar-dataTransfer", category: "appearance", titleKey: "transfer.dataTransfer", targetId: "appearance" });
-    expect(definitions).toContainEqual({ id: "appearance-toolbar-ai", category: "appearance", title: "AI", targetId: "appearance" });
-    expect(definitions).toContainEqual({ id: "appearance-toolbar-alwaysOnTop", category: "appearance", titleKey: "toolbar.alwaysOnTop", targetId: "appearance", visible: expect.any(Function) });
+    expect(definitions).toContainEqual({ id: "appearance-toolbar-dataTransfer", category: "workspace", titleKey: "transfer.dataTransfer", targetId: "workspace" });
+    expect(definitions).toContainEqual({ id: "appearance-toolbar-ai", category: "workspace", title: "AI", targetId: "workspace" });
+    expect(definitions).toContainEqual({ id: "appearance-toolbar-alwaysOnTop", category: "workspace", titleKey: "toolbar.alwaysOnTop", targetId: "workspace", visible: expect.any(Function) });
   });
 
   it("keeps the desktop-only toolbar switch and its search entry out of the Web build", () => {
@@ -376,7 +464,7 @@ describe("settings search", () => {
     expect(webKeys).toContain("theme");
 
     const definitions = createToolbarVisibilitySettingsSearchDefinitions();
-    const entryIds = (isWeb: boolean) => resolveSettingsSearchEntries(definitions, { isWeb, visibleCategories: new Set<SettingsCategory>(["appearance"]) }, (key) => key, categoryLabels).map((entry) => entry.id);
+    const entryIds = (isWeb: boolean) => resolveSettingsSearchEntries(definitions, { isWeb, visibleCategories: new Set<SettingsCategory>(["workspace"]) }, (key) => key, categoryLabels).map((entry) => entry.id);
     expect(entryIds(false)).toContain("appearance-toolbar-alwaysOnTop");
     expect(entryIds(true)).not.toContain("appearance-toolbar-alwaysOnTop");
   });
@@ -419,16 +507,16 @@ describe("settings search", () => {
   it("registers every fixed settings control that needs a dedicated search result", () => {
     const expectedControls: ReadonlyArray<Pick<SettingsSearchDefinition, "titleKey" | "category" | "targetId">> = [
       { titleKey: "settings.savedSqlOpenTarget", category: "editor", targetId: "editor" },
-      { titleKey: "settings.confirmDangerousSqlExecution", category: "editor", targetId: "editor" },
-      { titleKey: "settings.continueOnErrorOnBatch", category: "editor", targetId: "editor" },
+      { titleKey: "settings.confirmDangerousSqlExecution", category: "execution", targetId: "execution" },
+      { titleKey: "settings.continueOnErrorOnBatch", category: "execution", targetId: "execution" },
       { titleKey: "settings.dataGridQuickEntry", category: "data", targetId: "data" },
       { titleKey: "settings.dataGridToolbarLayout", category: "data", targetId: "data-grid-toolbar-layout" },
       { titleKey: "settings.dataGridFilterView", category: "data", targetId: "data-grid-filter-view" },
       { titleKey: "settings.colorizeDataGridCellTypes", category: "data", targetId: "data" },
-      { titleKey: "transfer.dataTransfer", category: "appearance", targetId: "appearance" },
-      { titleKey: "toolbar.driverManager", category: "appearance", targetId: "appearance" },
-      { titleKey: "toolbar.theme", category: "appearance", targetId: "appearance" },
-      { titleKey: "settings.webLogoPosition", category: "appearance", targetId: "appearance-web-logo-position" },
+      { titleKey: "transfer.dataTransfer", category: "workspace", targetId: "workspace" },
+      { titleKey: "toolbar.driverManager", category: "workspace", targetId: "workspace" },
+      { titleKey: "toolbar.theme", category: "workspace", targetId: "workspace" },
+      { titleKey: "settings.webLogoPosition", category: "workspace", targetId: "appearance-web-logo-position" },
       { titleKey: "settings.sidebarObjectInfoMode", category: "navigation", targetId: "navigation" },
       { titleKey: "settings.sidebarTableDoubleClickAction", category: "navigation", targetId: "navigation" },
       { titleKey: "settings.insertSpaceAfterCompletion", category: "editor", targetId: "editor" },
@@ -478,11 +566,11 @@ describe("settings search", () => {
       { titleKey: "settings.compactColumnHeaderActions", category: "data", targetId: "data" },
       { titleKey: "settings.infiniteScroll", category: "data", targetId: "data" },
       { titleKey: "settings.globalDateTimeDisplayFormat", category: "data", targetId: "data" },
-      { titleKey: "settings.globalDateTimeExportFormat", category: "data", targetId: "data" },
-      { titleKey: "settings.globalDateTimeImportFormat", category: "data", targetId: "data" },
-      { titleKey: "settings.exportRowLimitEnabled", category: "data", targetId: "data" },
-      { titleKey: "settings.exportRowLimit", category: "data", targetId: "data" },
-      { titleKey: "settings.queryExportKeysetOptimizationEnabled", category: "data", targetId: "data" },
+      { titleKey: "settings.globalDateTimeExportFormat", category: "transfer", targetId: "transfer" },
+      { titleKey: "settings.globalDateTimeImportFormat", category: "transfer", targetId: "transfer" },
+      { titleKey: "settings.exportRowLimitEnabled", category: "transfer", targetId: "transfer" },
+      { titleKey: "settings.exportRowLimit", category: "transfer", targetId: "transfer" },
+      { titleKey: "settings.queryExportKeysetOptimizationEnabled", category: "transfer", targetId: "transfer" },
       { titleKey: "ai.defaultAiMode", category: "ai", targetId: "ai" },
       { titleKey: "ai.defaultAutoRouting", category: "ai", targetId: "ai" },
       { titleKey: "ai.includeQueryResult", category: "ai", targetId: "ai" },

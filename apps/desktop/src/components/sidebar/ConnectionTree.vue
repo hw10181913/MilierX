@@ -3166,7 +3166,7 @@ function focusSearchAtEnd() {
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || rootRef.value?.closest("[inert]")) return;
   if (localTableSearchFocusPending) return;
   if (sidebarShortcutTargetIsActive(event.target)) {
     if (sidebarShortcutTargetAllowsAppShortcut(event.target) && isEditConnectionShortcut(event)) {

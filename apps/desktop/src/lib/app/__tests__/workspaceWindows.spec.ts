@@ -57,6 +57,7 @@ beforeEach(() => {
   mocks.created.mockClear();
   mocks.announce.mockClear();
   mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "workspace_window_snapshot_prefix") return "workspace-window:";
     if (command === "save_detached_tab_handoff") {
       mocks.records.set(args.tabId, JSON.parse(JSON.stringify(args.handoff)));
       return;
@@ -68,6 +69,18 @@ beforeEach(() => {
 });
 
 describe("durable multi-window sessions", () => {
+  it("uses the native bundle namespace even when Vite is in development mode", async () => {
+    await saveWorkspaceWindow(state("draft"));
+    const key = "workspace-window:main";
+    const record = mocks.records.get(key) as Record<string, unknown>;
+    expect(record).toMatchObject({ key, windowLabel: "main" });
+    const devKey = "workspace-window:development:main";
+    mocks.records.set(devKey, { ...record, key: devKey });
+    expect(await listWorkspaceWindows()).toEqual([record]);
+    mocks.records.set(key, { ...record, windowLabel: "dbx-tab-a" });
+    expect(await loadWorkspaceWindow()).toBeNull();
+  });
+
   it("keeps each window's SQL, selection, split layout and geometry in a separate durable record", async () => {
     await saveWorkspaceWindow(state("main-query"));
     mocks.label = "dbx-tab-a";

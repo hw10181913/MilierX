@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, type App } from "vue";
-import { readHostGroups, readHostProfiles, saveHostProfiles, saveHostWorkspace } from "./workspace";
+import { HOST_WORKSPACE_RESTORED, readHostGroups, readHostProfiles, saveHostProfiles, saveHostWorkspace } from "./workspace";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), contexts: vi.fn(), ai: vi.fn(), mcp: vi.fn(), copy: vi.fn(), toast: vi.fn(), find: vi.fn(), sftp: vi.fn(() => false) }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), contexts: vi.fn(), ai: vi.fn(), mcp: vi.fn(), copy: vi.fn(), toast: vi.fn(), find: vi.fn(), sftp: vi.fn(() => false), vnc: vi.fn() }));
 vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: mocks.copy }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -11,6 +11,24 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/backend/platform", () => ({ isWindows: () => true }));
 vi.mock("@/components/remote/SftpPane.vue", () => ({ default: { render: () => h("div", { "data-sftp-pane": true }) } }));
+vi.mock("@/components/remote/VncPane.vue", async () => {
+  const { defineComponent, h, onMounted } = await import("vue");
+  return {
+    __esModule: true,
+    default: defineComponent({
+      props: ["sessionId", "profile", "password", "useSavedCredentials", "active"],
+      emits: ["ready", "ended", "reconnect"],
+      setup(props, { emit }) {
+        onMounted(() => mocks.vnc({ ...props }));
+        return () => h("div", { "data-vnc": props.sessionId }, [
+          h("button", { onClick: () => emit("ready") }, "VNC 登录成功"),
+          h("button", { onClick: () => emit("ended") }, "VNC 已断开"),
+          h("button", { onClick: () => emit("reconnect") }, "VNC 重新连接"),
+        ]);
+      },
+    }),
+  };
+});
 vi.mock("@/components/remote/TerminalPane.vue", async () => {
   const { defineComponent, h, onMounted } = await import("vue");
   return {
@@ -63,6 +81,15 @@ function choose(select: HTMLSelectElement, value: string) {
   select.value = value;
   select.dispatchEvent(new Event("change", { bubbles: true }));
 }
+async function newDesktopProfile(protocol: "rdp" | "vnc") {
+  mount().newHost();
+  await flush();
+  choose(dialog("SSH 主机配置").querySelector("select")!, protocol);
+  await flush();
+  const form = dialog(protocol.toUpperCase() + " 主机配置");
+  input(form.querySelector("#remote-host-address")!, "desktop.example.test");
+  return form;
+}
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
@@ -78,6 +105,22 @@ afterEach(async () => {
 });
 
 describe("host workspace interactions", () => {
+  it("clears stale latency when syncing a changed endpoint without probing automatically", async () => {
+    saveHostProfiles([host]);
+    mount();
+    mocks.invoke.mockResolvedValueOnce({ status: "unreachable" });
+    button("测试 开发主机 延迟，未测试").click();
+    await flush();
+    expect(button("测试 开发主机 延迟，不可达")).toBeTruthy();
+
+    saveHostProfiles([{ ...host, host: "updated.example.test" }]);
+    window.dispatchEvent(new Event(HOST_WORKSPACE_RESTORED));
+    await flush();
+    expect(root.textContent).toContain("updated.example.test");
+    expect(button("测试 开发主机 延迟，未测试")).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledOnce();
+  });
+
   it("offers terminal-only actions when no session is open", async () => {
     mount();
     await flush();
@@ -223,58 +266,160 @@ describe("host workspace interactions", () => {
     expect(root.querySelectorAll("[data-session-id]")).toHaveLength(2);
   });
 
-  it("reports RDP port reachability without launching the viewer", async () => {
+  it.each([["rdp", 3389], ["vnc", 5900]] as const)("tests only the %s port without transmitting credentials or connecting", async (protocol, port) => {
     mocks.invoke.mockResolvedValue("reachable");
-    mount().newHost();
-    await flush();
-    const select = dialog("SSH 主机配置").querySelector("select")!;
-    select.value = "rdp";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await flush();
-    const form = dialog("RDP 主机配置");
-    input(form.querySelector('input[placeholder="IP 或域名"]')!, "desk.example.test");
+    const form = await newDesktopProfile(protocol);
+    input(form.querySelector('input[autocomplete="username"]')!, "operator");
+    input(form.querySelector('input[type="password"]')!, "fixture-password");
     button("测试连接").click();
     await flush();
     expect(form.querySelector('[role="status"]')?.textContent).toContain("端口可达");
-    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_terminal_test", { config: expect.objectContaining({ kind: "rdp", host: "desk.example.test", port: 3389 }) });
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_terminal_test", { config: { kind: protocol, host: "desktop.example.test", port } });
     expect(readHostProfiles()).toHaveLength(0);
+    expect(root.querySelector('[role="tab"]')).toBeNull();
   });
 
-  it.each([
-    ["rdp", "RDP", 3389, "Windows 远程桌面"],
-    ["vnc", "VNC", 5900, "TigerVNC Viewer"],
-  ] as const)("saves %s and hands its actual endpoint to the desktop viewer", async (protocol, label, port, client) => {
-    mocks.invoke.mockResolvedValue(client);
-    mount().newHost();
-    await flush();
-    const select = dialog("SSH 主机配置").querySelector("select")!;
-    select.value = protocol;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await flush();
-    const form = dialog(`${label} 主机配置`);
-    expect(form.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe(String(port));
-    expect(form.querySelector('input[autocomplete="username"], input[type="password"]')).toBeNull();
-    input(form.querySelector('input[placeholder="IP 或域名"]')!, "desktop.example.test");
+  it("requires an RDP username with a password and allows system login with both blank", async () => {
+    const form = await newDesktopProfile("rdp");
+    input(form.querySelector('input[type="password"]')!, "fixture-password");
     submit(form);
     await flush();
-    expect(readHostProfiles()).toMatchObject([{ protocol, host: "desktop.example.test", port, username: "" }]);
-    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_remote_desktop_open", { protocol, host: "desktop.example.test", port });
-    expect(root.querySelector('[role="status"]')?.textContent).toContain(client);
-    expect(button("最近使用").textContent).toContain("1");
-    expect(root.querySelector("[data-session-id]")).toBeNull();
+    expect(form.querySelector('[role="alert"]')?.textContent).toContain("请同时填写用户名");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(readHostProfiles()).toHaveLength(0);
+    input(form.querySelector('input[type="password"]')!, "");
+    await flush();
+    submit(form);
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_remote_desktop_open", {
+      protocol: "rdp", host: "desktop.example.test", port: 3389, username: "", password: undefined, savedProfileId: undefined,
+    });
+    button("编辑主机 desktop.example.test").click();
+    await flush();
+    expect(dialog("RDP 主机配置")).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the VNC form open and shows why the external client could not start", async () => {
-    saveHostProfiles([{ ...host, protocol: "vnc", port: 5901 }]);
-    mocks.invoke.mockRejectedValue("找不到 VNC 客户端");
+  it("waits for opted-in RDP credential storage before launching the Windows viewer", async () => {
+    const form = await newDesktopProfile("rdp");
+    input(form.querySelector('input[autocomplete="username"]')!, "OFFICE\\operator");
+    input(form.querySelector('input[type="password"]')!, "rdp-fixture-password");
+    form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    await flush();
+    let stored!: () => void;
+    mocks.invoke.mockReturnValueOnce(new Promise<void>(resolve => { stored = resolve; }));
+    submit(form);
+    await flush();
+    const endpoint = { host: "desktop.example.test", port: 3389, username: "OFFICE\\operator" };
+    expect(readHostProfiles()).toMatchObject([{ protocol: "rdp", ...endpoint }]);
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_host_credentials_save", {
+      scope: { profileId: readHostProfiles()[0]!.id, ...endpoint, authMethod: "rdp", keyPath: "" },
+      credentials: { password: "rdp-fixture-password", passphrase: "" },
+    });
+    stored();
+    await flush();
+    expect(mocks.invoke).toHaveBeenLastCalledWith("milierx_remote_desktop_open", {
+      protocol: "rdp", ...endpoint, password: "rdp-fixture-password", savedProfileId: undefined,
+    });
+    expect(root.querySelector('[role="status"]')?.textContent).toContain("Windows 远程桌面");
+    expect(button("最近使用").textContent).toContain("1");
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("rdp-fixture-password");
+    expect(root.querySelector('[role="tab"]')).toBeNull();
+  });
+
+  it("opens saved RDP hosts by reference and shows launch errors without counting a visit", async () => {
+    saveHostProfiles([{ ...host, protocol: "rdp", port: 3390 }]);
+    mocks.invoke.mockRejectedValueOnce("远程桌面启动失败");
     mount();
     button("连接主机 开发主机").click();
     await flush();
-    submit(dialog("VNC 主机配置"));
-    await flush();
-    expect(dialog("VNC 主机配置").querySelector('[role="alert"]')?.textContent).toContain("找不到 VNC 客户端");
+    expect(root.querySelector("form")).toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_remote_desktop_open", {
+      protocol: "rdp", host: host.host, port: 3390, username: host.username, password: undefined, savedProfileId: host.id,
+    });
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain("远程桌面启动失败");
     expect(button("最近使用").textContent).toContain("0");
-    expect(root.querySelector("[data-session-id]")).toBeNull();
+    button("连接主机 开发主机").click();
+    await flush();
+    expect(button("最近使用").textContent).toContain("1");
+  });
+
+  it.each([["rdp", 3389, host.username], ["vnc", 5901, ""]] as const)("manages saved %s credentials from the editor without starting a connection", async (protocol, port, username) => {
+    saveHostProfiles([{ ...host, protocol, port, username }]);
+    mocks.invoke.mockResolvedValueOnce({ password: true, passphrase: false });
+    mount();
+    button("编辑主机 开发主机").click();
+    await flush();
+    const form = dialog(protocol.toUpperCase() + " 主机配置");
+    const scope = { profileId: host.id, host: host.host, port, username, authMethod: protocol, keyPath: "" };
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_host_credentials_status", { scope });
+    expect(form.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.value).toBe(username);
+    expect(form.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    button("移除已保存的凭据").click();
+    await flush();
+    expect(mocks.invoke).toHaveBeenLastCalledWith("milierx_host_credentials_forget", { scope });
+    expect(form.textContent).not.toContain("查看密码");
+    input(form.querySelector('input[type="password"]')!, "replacement-password");
+    form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    button("仅保存").click();
+    await flush();
+    expect(mocks.invoke).toHaveBeenLastCalledWith("milierx_host_credentials_save", {
+      scope, credentials: { password: "replacement-password", passphrase: "" },
+    });
+    expect(mocks.invoke).toHaveBeenCalledTimes(3);
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("replacement-password");
+    expect(root.querySelector('[role="tab"]')).toBeNull();
+  });
+
+  it("stores a password-only VNC login only after the embedded viewer authenticates", async () => {
+    const form = await newDesktopProfile("vnc");
+    input(form.querySelector('input[type="password"]')!, "vnc-fixture-password");
+    form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    submit(form);
+    await vi.waitFor(() => expect(mocks.vnc).toHaveBeenCalledOnce());
+    const profile = readHostProfiles()[0]!;
+    expect(profile).toMatchObject({ protocol: "vnc", host: "desktop.example.test", port: 5900, username: "" });
+    expect(mocks.vnc).toHaveBeenCalledWith({
+      sessionId: expect.any(String), profile, active: true, password: "vnc-fixture-password", useSavedCredentials: false,
+    });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(button("最近使用").textContent).toContain("0");
+    button("VNC 登录成功").click();
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_host_credentials_save", {
+      scope: { profileId: profile.id, host: profile.host, port: profile.port, username: "", authMethod: "vnc", keyPath: "" },
+      credentials: { password: "vnc-fixture-password", passphrase: "" },
+    });
+    expect(button("最近使用").textContent).toContain("1");
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toContain("vnc-fixture-password");
+    expect(mocks.contexts.mock.calls.every(([context]) => context === null)).toBe(true);
+    expect(root.querySelector("[data-session-id], [data-sftp-pane]")).toBeNull();
+  });
+
+  it("discards rejected VNC passwords on reconnect and opens saved hosts directly in the embedded viewer", async () => {
+    const form = await newDesktopProfile("vnc");
+    input(form.querySelector('input[type="password"]')!, "rejected-password");
+    form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    submit(form);
+    await vi.waitFor(() => expect(mocks.vnc).toHaveBeenCalledOnce());
+    button("VNC 已断开").click();
+    await flush();
+    expect(button("最近使用").textContent).toContain("0");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    button("VNC 重新连接").click();
+    await flush();
+    expect(dialog("VNC 主机配置").querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    button("取消").click();
+    await flush();
+    button("主机列表").click();
+    await flush();
+    button("连接主机 desktop.example.test").click();
+    await vi.waitFor(() => expect(mocks.vnc).toHaveBeenCalledTimes(2));
+    expect(root.querySelector('form[aria-label="VNC 主机配置"]')).toBeNull();
+    expect(mocks.vnc).toHaveBeenLastCalledWith(expect.objectContaining({
+      profile: readHostProfiles()[0], active: true, useSavedCredentials: true, password: "",
+    }));
+    expect(mocks.invoke).not.toHaveBeenCalledWith("milierx_remote_desktop_open", expect.anything());
   });
 
   it("opens Telnet in a terminal tab and keeps it out of AI and MCP context", async () => {
@@ -373,6 +518,59 @@ describe("host workspace interactions", () => {
     expect(button("收藏").getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("prunes hidden selections, tests only selected endpoints and never restores a hidden selection", async () => {
+    saveHostProfiles([host, { ...host, id: "other", name: "办公桌面", host: "office.test", protocol: "rdp", port: 3389 }]);
+    mount();
+    const checkbox = (name: string) => root.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
+    const all = checkbox("全选当前主机");
+    all.click();
+    await flush();
+    expect(root.textContent).toContain("已选 2 台");
+    button("SSH").click();
+    await flush();
+    expect(root.textContent).toContain("已选 1 台");
+    button("全部协议").click();
+    await flush();
+    expect(all.indeterminate).toBe(true);
+    expect(checkbox("选择主机 办公桌面").checked).toBe(false);
+    mocks.invoke.mockResolvedValueOnce({ status: "reachable", ms: 9 });
+    button("测试所选延迟").click();
+    await flush();
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("milierx_host_probe", { host: host.host, port: host.port, mode: "tcp" });
+    button("取消选择").click();
+    await flush();
+    expect(all.indeterminate || all.checked).toBe(false);
+    expect(root.textContent).not.toContain("已选");
+  });
+
+  it("sorts notes naturally with blanks last, then restores the original order", async () => {
+    saveHostProfiles([host, { ...host, id: "ten", note: "node10" }, { ...host, id: "two", note: "node2" }]);
+    mount();
+    for (const order of [["two", "ten", host.id], ["ten", "two", host.id], [host.id, "ten", "two"]]) {
+      button("按备注排序").click();
+      await flush();
+      expect([...root.querySelectorAll<HTMLElement>("[data-host-id]")].map(el => el.dataset.hostId)).toEqual(order);
+    }
+  });
+
+  it("keeps the monitor opt-in local, remembers hidden columns and makes no connection by itself", async () => {
+    saveHostWorkspace({ profiles: [host], groups: [{ name: host.group, collapsed: false }] });
+    const original = localStorage.getItem("milierx.host-workspace.v2");
+    expect(original).toContain(host.id);
+    localStorage.setItem("milierx.host-table.v1", '{"monitoring":"true","note":false}');
+    mount();
+    expect(button("显示主机信息").getAttribute("aria-checked")).toBe("false");
+    expect(root.querySelector(".note-column")).toBeNull();
+    button("显示主机信息").click();
+    await flush();
+    app?.unmount();
+    mount();
+    expect(button("显示主机信息").getAttribute("aria-checked")).toBe("true");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(root.querySelector("[data-info-state=empty]")).toBeTruthy();
+    expect(localStorage.getItem("milierx.host-workspace.v2")).toEqual(original);
+  });
+
   it("counts connection success once, keeps favorites on clear, and supports cancel", async () => {
     saveHostProfiles([host]);
     vi.stubGlobal("confirm", vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
@@ -411,6 +609,38 @@ describe("host workspace interactions", () => {
       expect(button("收藏").textContent).toContain("1");
       expect(root.querySelectorAll('[role="tab"]')).toHaveLength(1);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("shows monitoring errors only on the linked host and caches hardware after retry", async () => {
+    const samples = vi.fn()
+      .mockRejectedValueOnce(new Error("monitor unavailable"))
+      .mockResolvedValue({
+        system: "Ubuntu 24.04 LTS", timezone: "UTC", uptimeSeconds: 15, cpu: { cpu0: { total: 9, idle: 5 } },
+        memory: { total: 4 * 1024 ** 3, used: 1024 ** 3, reclaimable: 0, free: 0 }, network: {}, disks: {}, filesystems: [],
+      });
+    mocks.invoke.mockImplementation(async command => command === "milierx_monitor_sample" ? samples() : undefined);
+    saveHostProfiles([host, { ...host, id: "other", host: "offline.test", name: "未连接主机" }]);
+    mount();
+    button("连接主机 开发主机").click();
+    await flush();
+    submit(dialog("SSH 主机配置"));
+    await flush();
+    button("主机列表").click();
+    await flush();
+    expect(samples).not.toHaveBeenCalled();
+    button("显示主机信息").click();
+    await flush();
+    expect(root.querySelector('[data-host-id="other"] [data-info-state=empty]')).toBeTruthy();
+    expect(root.querySelector('[data-host-id="demo-host"] [data-info-state=error]')).toBeTruthy();
+    button("重试监控 开发主机").click();
+    await flush();
+    expect(samples).toHaveBeenCalledTimes(2);
+    expect(root.querySelector('[data-info-state=live]')?.textContent).toContain("25%");
+    button("显示主机信息").click();
+    await flush();
+    expect(root.querySelector('[data-info-state=cached]')?.textContent).toContain("4 GB 内存");
+    expect(root.querySelector('[data-info-state=cached]')?.textContent).not.toContain("%");
+    expect(samples).toHaveBeenCalledTimes(2);
   });
 
   it("copies the address only and reports a clipboard failure without claiming success", async () => {
@@ -696,6 +926,9 @@ describe("host workspace interactions", () => {
     expect(visiblePanes()).toEqual(["files", "terminal", "monitor"]);
     expect(mocks.invoke).toHaveBeenCalledWith("milierx_monitor_sample", { sessionId: terminal.getAttribute("data-session-id") });
     expect(root.querySelector('[data-pane="monitor"]')?.textContent).toContain("Demo Linux");
+
+    expect(root.querySelector('[data-info-state="cached"]')?.textContent).toContain("Demo Linux");
+    expect(button("显示主机信息").getAttribute("aria-checked")).toBe("false");
 
     button("收起文件工作区").click();
     await flush();

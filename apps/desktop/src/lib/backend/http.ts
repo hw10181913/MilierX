@@ -2712,6 +2712,10 @@ export async function loadMagpieAiConfigs(): Promise<import("@/types/ai").CcSwit
   throw new Error("magpieImportDesktopOnly");
 }
 
+export async function supportsDuckDbWorker(): Promise<boolean> {
+  return false;
+}
+
 export async function loadDesktopSettings(): Promise<DesktopSettings> {
   try {
     const raw = safeLocalStorageGet(DESKTOP_SETTINGS_STORAGE_KEY);

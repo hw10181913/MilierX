@@ -362,8 +362,8 @@ onBeforeUnmount(stop);
 
 <template>
   <section class="flex h-full min-h-0 min-w-0 flex-col border-l bg-background" aria-label="终端 AI Agent" data-remote-ai>
-    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-      <Bot class="h-4 w-4 text-primary" /><strong class="text-sm">终端 AI Agent</strong>
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b bg-[var(--twb-surface)] px-3">
+      <Bot class="h-4 w-4 text-[var(--twb-purple)]" /><strong class="text-sm">终端 AI Agent</strong>
       <button class="ml-auto rounded p-1.5 hover:bg-muted" title="新对话" :disabled="busy" @click="reset"><Plus class="h-4 w-4" /></button>
       <button
         class="rounded p-1.5 hover:bg-muted"

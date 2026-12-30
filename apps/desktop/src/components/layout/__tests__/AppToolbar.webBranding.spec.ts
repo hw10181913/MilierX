@@ -55,6 +55,7 @@ vi.mock("@/components/layout/ToolbarUpdateIcon.vue", () => ({
 
 import { useSettingsStore } from "@/stores/settingsStore";
 import AppToolbar from "../AppToolbar.vue";
+import { workbenches } from "../workbenchNavigation";
 
 const defaultToolbarProps = {
   isDark: false,
@@ -155,6 +156,58 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     expect(newHost).toHaveBeenCalledOnce();
     expect(newTerminal).toHaveBeenCalledOnce();
     unmount();
+  });
+
+  it.each([false, true])("isolates API actions while retaining shared tools and logout (desktop=%s)", async (desktop) => {
+    mockIsTauriRuntime = desktop;
+    const { toolbarItems, pluginShortcuts } = useSettingsStore(pinia).editorSettings;
+    Object.assign(toolbarItems, {
+      settings: desktop, newConnection: false, newQuery: false, pluginCenter: true, dataTransfer: true, driverManager: true,
+      checkUpdates: true, theme: true, github: true, logout: true, immediateSync: true, pinnedMenuItems: ["mcpSettings", "openSql"],
+    });
+    Object.assign(pluginShortcuts, { enabled: true, position: "toolbar" });
+    const onApiAction = vi.fn();
+    const onOpenGithub = vi.fn();
+    const onCheckUpdates = vi.fn();
+    const onSetThemeMode = vi.fn();
+    const { host, unmount } = mount({
+      workspaceMode: "api", showSidebarExpand: true, canNewQuery: true, showLogout: !desktop, hasConnections: true,
+      workspaceWindowLabel: "main", workspaceWindowTargets: [{ label: "other", title: "Other" }],
+      onApiAction, onOpenGithub, onCheckUpdates, onSetThemeMode,
+    });
+    await nextTick();
+    const row = host.querySelector<HTMLElement>('[data-workspace-actions="api"]')!;
+    expect(row.getAttribute("aria-label")).toBe("接口工作台工具");
+    const actions = [...row.querySelectorAll<HTMLButtonElement>("button[data-api-action]")];
+    expect(actions.map(button => button.textContent?.trim())).toEqual(["新建请求", "导入集合", "导出集合", "环境管理", "运行集合"]);
+    actions.forEach(button => button.click());
+    expect(onApiAction.mock.calls).toEqual([["new"], ["import"], ["export"], ["environments"], ["runner"]]);
+    for (const key of ["newConnection", "newQuery", "dataTransfer", "driverManager", "pluginCenter", "sqlLibrary", "sqlFileTree", "history", "ai", "exportProgress", "immediateSync", "settings"]) {
+      expect(row.querySelector(`[data-toolbar-item="${key}"]`)).toBeNull();
+    }
+    expect(row.querySelector('[data-menu-values], [data-library], [data-workspace-window-menu], [data-plugin-shortcut-toolbar], button[aria-label="sidebar.expand"]')).toBeNull();
+    const tool = (key: string) => row.querySelector<HTMLButtonElement>(`button[data-toolbar-item="${key}"]`);
+    expect(!!tool("logout")).toBe(!desktop);
+    tool("github")!.click();
+    tool("checkUpdates")!.click();
+    tool("theme")!.click();
+    expect(onOpenGithub).toHaveBeenCalledOnce();
+    expect(onCheckUpdates).toHaveBeenCalledOnce();
+    expect(onSetThemeMode).toHaveBeenCalledWith("dark");
+    unmount();
+  });
+
+  it("provides a dedicated toolbar for every workbench in menu order", async () => {
+    expect(workbenches.map(({ id }) => id)).toEqual(["database-workbench", "terminal-workbench", "api-workbench"]);
+    for (const { mode, label } of workbenches) {
+      const { host, unmount } = mount({ workspaceMode: mode });
+      await nextTick();
+      const rows = host.querySelectorAll("[data-workspace-actions]");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].getAttribute("data-workspace-actions")).toBe(mode);
+      expect(rows[0].getAttribute("aria-label")).toBe(label + "工具");
+      unmount();
+    }
   });
 
   it("keeps application settings available in the terminal workbench", async () => {

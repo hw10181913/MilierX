@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod ai;
 pub mod ai_multi_config;
+pub mod api_workbench;
 pub mod app_relaunch;
 pub mod app_settings;
 pub mod background_image;
@@ -12,6 +13,7 @@ pub mod connection;
 pub mod remote_workspace;
 pub mod remote_credentials;
 pub mod remote_desktop;
+pub mod remote_vnc;
 pub mod remote_tcp;
 #[allow(dead_code, unused_imports)]
 mod connection_secrets;
@@ -83,6 +85,7 @@ pub mod transfer;
 pub mod tunnel_profiles;
 pub mod update;
 mod update_cache;
+mod update_download;
 mod update_github;
 mod update_portable;
 pub mod user_skills;

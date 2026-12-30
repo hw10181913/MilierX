@@ -14,6 +14,8 @@ import { useI18n } from "vue-i18n";
 import { FileText, FolderPlus } from "@lucide/vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AppToolbar from "@/components/layout/AppToolbar.vue";
+import ApiWorkbenchHost from "@/components/layout/ApiWorkbenchHost.vue";
+import { workbenches, type WorkbenchMode } from "@/components/layout/workbenchNavigation";
 import LinuxResizeHandles from "@/components/layout/LinuxResizeHandles.vue";
 import AppTabBar from "@/components/layout/AppTabBar.vue";
 import { createGroupTabBarPortal, GROUP_TAB_BAR_PORTAL } from "@/components/layout/groupTabBarPortal";
@@ -43,7 +45,9 @@ const automaticJdbcApi = {
   installPrestoSqlJdbcDriver: () => automaticDriverInstall.value!.runJdbc("PrestoSQL", () => api.installPrestoSqlJdbcDriver()),
   installJdbcDriverFromMaven: (coordinate: string, repositories?: string[]) => automaticDriverInstall.value!.runJdbc(coordinate, () => api.installJdbcDriverFromMaven(coordinate, repositories)),
 };
-const milierxSurface = ref<"database" | "remote">("database");
+const milierxSurface = ref<WorkbenchMode>("database");
+const apiWorkbenchRef = ref<InstanceType<typeof ApiWorkbenchHost> | null>(null);
+const appUpdatesOnly = computed(() => milierxSurface.value === "api");
 import type { ConfigTab } from "@/components/connection/ConnectionDialog.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -419,6 +423,7 @@ const {
   showUpdateDialog,
   isDownloadingUpdate,
   downloadProgress,
+  downloadRoute,
   downloadVersion,
   updateDownloaded,
   updateDownloadedVersion,
@@ -1623,13 +1628,13 @@ function openSettings(initialTab = "appearance", initialSection?: string) {
   activateSettingsPage();
 }
 
-function openTerminalSettings(tab = "appearance") {
+function openTerminalSettings(tab = "terminal") {
   terminalSettings.value = { tab, requestId: ++terminalSettingsRequestId };
 }
 
 function openToolbarSettings() {
   if (milierxSurface.value === "remote") openTerminalSettings();
-  else openSettings(showMcpSettingsUpdateBadge.value ? "mcp" : "appearance");
+  else if (milierxSurface.value === "database") openSettings(showMcpSettingsUpdateBadge.value ? "mcp" : "appearance");
 }
 
 async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) => Promise<string>) {
@@ -1650,7 +1655,7 @@ async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) 
 async function openImmediateSync() {
   const syncMethod = readSyncMethod();
   if (syncMethod === "nextcloud" && isTauriRuntime()) {
-    openSettings("sync");
+    openSettings("sync", "sync-nextcloud");
     return;
   }
   if (syncMethod === "snippet" || syncMethod === "local") {
@@ -1840,6 +1845,7 @@ function openPluginConnectionDialog(pluginId: string, providerId: string) {
   showConnectionDialog.value = true;
 }
 async function checkAllUpdates() {
+  if (appUpdatesOnly.value) return checkUpdates({ openDialog: false });
   if (manualCheckingAllUpdates.value || componentUpdates.updating.value) return;
   manualCheckingAllUpdates.value = true;
   const startedAt = Date.now();
@@ -2381,12 +2387,12 @@ function toggleRightSidebarPanel(panelId: RightSidebarPanelId) {
 
 function toolbarNewConnection() {
   if (milierxSurface.value === "remote") terminalWorkbenchRef.value?.newHost();
-  else showConnectionDialog.value = true;
+  else if (milierxSurface.value === "database") showConnectionDialog.value = true;
 }
 
 function toolbarNewQuery() {
   if (milierxSurface.value === "remote") terminalWorkbenchRef.value?.newTerminal();
-  else newQuery({ preferredSource: lastFocusedSidebarSurface.value ? "sidebar" : undefined });
+  else if (milierxSurface.value === "database") newQuery({ preferredSource: lastFocusedSidebarSurface.value ? "sidebar" : undefined });
 }
 
 function openRightSidebarPanel(panelId: RightSidebarPanelId) {
@@ -4960,7 +4966,7 @@ function canCaptureModifierDoubleTapSearch(e: KeyboardEvent): boolean {
 }
 
 function handleKeyup(e: KeyboardEvent) {
-  if (milierxSurface.value === "remote") return;
+  if (milierxSurface.value !== "database") return;
   const shortcut = canCaptureModifierDoubleTapSearch(e) ? modifierDoubleTapSearch.handleKeyup(e) : null;
   const shortcuts = settingsStore.editorSettings.shortcuts;
   const quickOpenMatched = !!shortcut && matchesModifierDoubleTapShortcut(shortcut, shortcuts.quickOpen);
@@ -4974,12 +4980,12 @@ function handleKeyup(e: KeyboardEvent) {
 }
 
 function handleTabSwitcherKeydownCapture(e: KeyboardEvent) {
-  if (milierxSurface.value === "remote") return;
+  if (milierxSurface.value !== "database") return;
   tabSwitcherKeyboard.handleKeydownCapture(e);
 }
 
 function handleGlobalSearchKeydownCapture(e: KeyboardEvent) {
-  if (milierxSurface.value === "remote") return;
+  if (milierxSurface.value !== "database") return;
   if (canCaptureModifierDoubleTapSearch(e)) modifierDoubleTapSearch.handleKeydown(e);
   if (isShortcutEditingKeydown(e)) return;
   if (e.defaultPrevented || !isGlobalSearchShortcut(e, normalizeShortcutSettings(settingsStore.editorSettings.shortcuts))) return;
@@ -4990,7 +4996,7 @@ function handleGlobalSearchKeydownCapture(e: KeyboardEvent) {
 }
 
 function handleAuxiliarySearchKeydownCapture(e: KeyboardEvent) {
-  if (milierxSurface.value === "remote") return;
+  if (milierxSurface.value !== "database") return;
   if (e.defaultPrevented || !isFocusSearchShortcut(e, normalizeShortcutSettings(settingsStore.editorSettings.shortcuts))) return;
   const target = e.target instanceof Element ? e.target : document.activeElement instanceof Element ? document.activeElement : null;
   // 快捷键录入表面（每行录入框、SQL 录入框、#11787 的录入态）自己拥有键盘：焦点搜索键
@@ -5144,6 +5150,10 @@ async function closeActiveSurface() {
   // an open modal dialog. While a dialog owns the window the keystroke dismisses that
   // dialog instead, exactly like Esc, so the shortcut never goes dead on the user.
   if (dismissOpenModalSurface()) return;
+  if (milierxSurface.value === "api") {
+    apiWorkbenchRef.value?.run("close");
+    return;
+  }
   if (milierxSurface.value === "remote") {
     await terminalWorkbenchRef.value?.closeActiveSession();
     return;
@@ -5165,7 +5175,7 @@ async function closeActiveSurface() {
 // App-scoped `:dbx` actions. Editor-scoped ones are handled (and stopped) in
 // QueryEditor before the event bubbles up to window.
 function handleVimDbxAppAction(event: Event) {
-  if (milierxSurface.value === "remote") return;
+  if (milierxSurface.value !== "database") return;
   const { action } = (event as DbxVimActionEvent).detail;
   switch (action) {
     case "newQuery":
@@ -5197,27 +5207,31 @@ async function handleKeydown(e: KeyboardEvent) {
     e.preventDefault();
     return;
   }
-  if (milierxSurface.value === "remote") {
+  if (milierxSurface.value !== "database") {
     if (e.defaultPrevented || e.isComposing) return;
     const target = e.target instanceof Element ? e.target : null;
     if (target?.closest('[role="dialog"], [role="alertdialog"]') || isShortcutEditingTarget(target)) return;
-    const remoteShortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
-    if (isOpenSettingsShortcut(e, remoteShortcuts)) {
+    const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
+    const terminal = milierxSurface.value === "remote";
+    if (terminal && isOpenSettingsShortcut(e, shortcuts)) {
       e.preventDefault();
       openTerminalSettings();
-    } else if (isToggleAiPanelShortcut(e, remoteShortcuts)) {
+    } else if (terminal && isToggleAiPanelShortcut(e, shortcuts)) {
       e.preventDefault();
       terminalWorkbenchRef.value?.toggleAi();
-    } else if (isNewQueryShortcut(e, remoteShortcuts)) {
+    } else if (isNewQueryShortcut(e, shortcuts)) {
       e.preventDefault();
-      terminalWorkbenchRef.value?.newTerminal();
-    } else if (isFocusSearchShortcut(e, remoteShortcuts)) {
+      if (e.repeat) return;
+      if (terminal) terminalWorkbenchRef.value?.newTerminal();
+      else apiWorkbenchRef.value?.run("new");
+    } else if (isFocusSearchShortcut(e, shortcuts)) {
       e.preventDefault();
-      terminalWorkbenchRef.value?.focusSearch();
-    } else if (isCloseTabShortcut(e, remoteShortcuts)) {
+      if (terminal) terminalWorkbenchRef.value?.focusSearch();
+      else apiWorkbenchRef.value?.run("search");
+    } else if (isCloseTabShortcut(e, shortcuts)) {
       e.preventDefault();
-      await closeActiveSurface();
-    } else if (isCloseWindowShortcut(e, remoteShortcuts) && isDesktop) {
+      if (!e.repeat) await closeActiveSurface();
+    } else if (isCloseWindowShortcut(e, shortcuts) && isDesktop) {
       e.preventDefault();
       void api.requestAppClose();
     }
@@ -5851,7 +5865,7 @@ onMounted(async () => {
   window.addEventListener("keydown", handleTabSwitcherKeydownCapture, true);
   window.addEventListener("keydown", handleAuxiliarySearchKeydownCapture, true);
   unregisterCopyActiveResultShortcut = registerCopyActiveResultShortcut(() => ({
-    enabled: !showTabSwitcher.value && activeTab.value?.mode === "query" && !showSettingsPage.value && !showPluginCenter.value && !showDriverStore.value && !showConnectionDialog.value && (workspaceRendered() || isZenMode.value),
+    enabled: milierxSurface.value === "database" && !showTabSwitcher.value && activeTab.value?.mode === "query" && !showSettingsPage.value && !showPluginCenter.value && !showDriverStore.value && !showConnectionDialog.value && (workspaceRendered() || isZenMode.value),
     shortcuts: normalizeShortcutSettings(settingsStore.editorSettings.shortcuts),
     copyActiveResult: () => contentAreaRef.value?.copyActiveResult() ?? false,
   }));
@@ -5985,8 +5999,8 @@ watch(
   },
 );
 watch(milierxSurface, (surface) => {
-  if (surface === "database") terminalSettings.value = null;
-  else {
+  if (surface !== "remote") terminalSettings.value = null;
+  if (surface !== "database") {
     modifierDoubleTapSearch.reset();
     tabSwitcherKeyboard.reset();
   }
@@ -6032,9 +6046,9 @@ watch(milierxSurface, (surface) => {
           :show-sql-file-panel="sqlFilesDockOpen"
           :show-driver-store="showDriverStore"
           :show-plugin-center="showPluginCenter"
-          :show-settings-page="milierxSurface === 'remote' ? !!terminalSettings : showSettingsPage"
-          :checking-updates="checkingAllUpdates"
-          :has-update-available="milierxSurface === 'remote' ? hasUpdateAvailable : toolbarHasUpdateAvailable"
+          :show-settings-page="milierxSurface === 'remote' ? !!terminalSettings : milierxSurface === 'database' && showSettingsPage"
+          :checking-updates="appUpdatesOnly ? checkingUpdates : checkingAllUpdates"
+          :has-update-available="milierxSurface === 'database' ? toolbarHasUpdateAvailable : hasUpdateAvailable"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
           :update-version="updateInfo?.latest_version"
@@ -6051,6 +6065,7 @@ watch(milierxSurface, (surface) => {
           @new-connection="toolbarNewConnection"
           @expand-sidebar="setSidebarOpen(true)"
           @new-query="toolbarNewQuery"
+          @api-action="apiWorkbenchRef?.run($event)"
           @set-theme-mode="setThemeMode"
           @toggle-ai="toggleRightSidebarPanel('ai')"
           @toggle-history="toggleRightSidebarPanel('history')"
@@ -6077,9 +6092,16 @@ watch(milierxSurface, (surface) => {
           @logout="handleWebLogout"
         >
           <template #workspace-navigation>
-            <nav aria-label="主菜单" class="flex h-full shrink-0 items-stretch gap-1 whitespace-nowrap">
-              <button type="button" aria-controls="database-workbench" :aria-current="milierxSurface === 'database' ? 'page' : undefined" class="border-b-2 border-transparent px-2.5 pt-0.5 text-sm font-medium text-muted-foreground outline-offset-[-2px] transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary aria-[current=page]:border-primary aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground max-[520px]:px-1.5 max-[520px]:text-xs" @click="milierxSurface = 'database'">数据库工作台</button>
-              <button type="button" aria-controls="terminal-workbench" :aria-current="milierxSurface === 'remote' ? 'page' : undefined" class="border-b-2 border-transparent px-2.5 pt-0.5 text-sm font-medium text-muted-foreground outline-offset-[-2px] transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary aria-[current=page]:border-primary aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground max-[520px]:px-1.5 max-[520px]:text-xs" @click="milierxSurface = 'remote'">终端工作台</button>
+            <nav aria-label="主菜单" class="flex h-full min-w-0 items-stretch gap-1 overflow-x-auto whitespace-nowrap">
+              <button
+                v-for="workbench in workbenches"
+                :key="workbench.mode"
+                type="button"
+                :aria-controls="workbench.id"
+                :aria-current="milierxSurface === workbench.mode ? 'page' : undefined"
+                class="shrink-0 border-b-2 border-transparent px-2.5 pt-0.5 text-sm font-medium text-muted-foreground outline-offset-[-2px] transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary aria-[current=page]:border-primary aria-[current=page]:bg-primary/10 aria-[current=page]:text-foreground max-[520px]:px-1.5 max-[520px]:text-xs"
+                @click="milierxSurface = workbench.mode"
+              >{{ workbench.label }}</button>
             </nav>
           </template>
         </AppToolbar>
@@ -6094,7 +6116,9 @@ watch(milierxSurface, (surface) => {
           @settings="openTerminalSettings"
         />
 
-        <div id="database-workbench" data-workspace-layout v-show="milierxSurface === 'database' || isDetachedWindowContext" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
+        <ApiWorkbenchHost v-if="!isDetachedWindowContext" ref="apiWorkbenchRef" :active="milierxSurface === 'api'" />
+
+        <div id="database-workbench" data-workspace-layout v-show="milierxSurface === 'database' || isDetachedWindowContext" :inert="milierxSurface !== 'database' && !isDetachedWindowContext" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
           <SidebarReveal
@@ -6191,6 +6215,7 @@ watch(milierxSurface, (surface) => {
                   v-show="settingsStore.settingsPageActive"
                   ref="settingsPageRef"
                   variant="page"
+                  :background="milierxSurface !== 'database'"
                   :open="settingsPageTabOpen"
                   :initial-tab="settingsInitialTab"
                   :initial-section="settingsInitialSection"
@@ -6525,12 +6550,13 @@ watch(milierxSurface, (surface) => {
 
         <EditorSettingsPage
           v-if="terminalSettings && milierxSurface === 'remote'"
+          workspace="terminal"
           variant="dialog"
           :open="true"
           :initial-tab="terminalSettings.tab"
           :navigation-request-id="terminalSettings.requestId"
           :app-version="appVersion"
-          :checking-updates="checkingAllUpdates"
+          :checking-updates="checkingUpdates"
           :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
           :app-update-available="hasUpdateAvailable"
           :app-update-version="updateInfo?.latest_version"
@@ -6539,7 +6565,7 @@ watch(milierxSurface, (surface) => {
           :mcp-update-available="toolbarMcpUpdateAvailable"
           :plugin-update-count="componentUpdates.pluginUpdateCount.value"
           @update:open="!$event && (terminalSettings = null)"
-          @check-updates="checkAllUpdates"
+          @check-updates="checkUpdates({ openDialog: false })"
           @update-all="updateAllAvailable"
           @open-update-center="handleToolbarUpdateClick"
           @open-driver-store="(target) => { terminalSettings = null; openDriverStorePage(target); }"
@@ -6642,6 +6668,7 @@ watch(milierxSurface, (surface) => {
           :can-check-app-updates="isDesktop && isWindows() && !isDetachedWindowContext"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
+          :download-route="downloadRoute"
           :download-version="downloadVersion"
           :update-downloaded="updateDownloaded"
           :update-downloaded-version="updateDownloadedVersion"
@@ -6650,15 +6677,15 @@ watch(milierxSurface, (surface) => {
           :update-ready="updateReady"
           :is-ignoring-update="isIgnoringUpdate"
           :active-task-count="activeUpdateTaskCount"
-          :driver-updates="componentUpdates.driverUpdates.value"
+          :driver-updates="appUpdatesOnly ? [] : componentUpdates.driverUpdates.value"
           :driver-batch-completed="componentUpdates.driverBatchCompleted.value"
           :driver-batch-total="componentUpdates.driverBatchTotal.value"
           :driver-progress-map="componentUpdates.driverProgressMap.value"
-          :jdbc-update="componentUpdates.jdbcPluginStatus.value"
-          :mcp-update="componentUpdates.mcpStatus.value"
-          :plugin-updates="componentUpdates.pluginUpdates.value"
-          :component-updates-loading="componentUpdates.loading.value"
-          :component-updates-error="componentUpdates.lastError.value"
+          :jdbc-update="appUpdatesOnly ? null : componentUpdates.jdbcPluginStatus.value"
+          :mcp-update="appUpdatesOnly ? null : componentUpdates.mcpStatus.value"
+          :plugin-updates="appUpdatesOnly ? [] : componentUpdates.pluginUpdates.value"
+          :component-updates-loading="!appUpdatesOnly && componentUpdates.loading.value"
+          :component-updates-error="appUpdatesOnly ? '' : componentUpdates.lastError.value"
           :component-updates-updating="componentUpdates.updating.value"
           :updating-component="componentUpdates.updatingCategory.value"
           :is-updating-all="updatingAllUpdates || componentUpdates.updating.value"

@@ -80,6 +80,58 @@ describe("MilierX host metadata storage", () => {
   });
 });
 
+describe("remote desktop identities", () => {
+  it.each(["rdp", "vnc"] as const)("keeps the %s username and scopes stored passwords by protocol", protocol => {
+    const form = { ...profile, protocol, username: "  OFFICE\\operator  ", authMethod: "key" as const,
+      keyPath: "private-key-path", password: "entered-secret", passphrase: "key-secret", credentials: { password: "nested-secret" } };
+    saveHostWorkspace({ profiles: [form], groups: [] });
+    const expected = { ...profile, protocol, username: "OFFICE\\operator" };
+    expect(readHostProfiles()).toEqual([expected]);
+    expect(hostWorkspaceForSync().profiles).toEqual([expected]);
+    expect(localStorage.getItem("milierx.host-workspace.v2")).not.toMatch(/secret|private-key-path/);
+    expect(credentialScope(form)).toEqual({ ...credentialScope(profile), authMethod: protocol, username: expected.username, keyPath: "" });
+    expect(credentialScope(expected)).not.toEqual(credentialScope({ ...expected, protocol: "ssh" }));
+  });
+
+  it.each(["rdp", "vnc"] as const)("opens a legacy %s profile without inventing a login", protocol => {
+    localStorage.setItem(key, JSON.stringify([{ ...profile, protocol, authMethod: "none", username: "" }]));
+    expect(readHostProfiles()).toEqual([{ ...profile, protocol, username: "" }]);
+  });
+
+  it.each(["rdp", "vnc", "telnet"] as const)("passes only the endpoint to the %s port test", protocol => {
+    const form = { ...profile, protocol, keyPath: "private-key-path", note: "仅保存在本机" };
+    expect(terminalConnectionFields(form, "secret", "phrase", true)).toStrictEqual({ host: profile.host, port: profile.port });
+    if (protocol === "telnet") expect(sanitizeProfile(form)).toMatchObject({ username: "", keyPath: "", authMethod: "none" });
+  });
+});
+
+describe("local host notes", () => {
+  it.each(["rdp", "vnc", "telnet"] as const)("keeps %s notes on the device and restores them only for the same endpoint", protocol => {
+    const host = sanitizeProfile({ ...profile, protocol });
+    saveHostWorkspace({ profiles: [{ ...host, note: "机房一\r\n维护时间" }], groups: [] });
+    const local = { ...host, note: "机房一\n维护时间" };
+    expect(readHostProfiles()).toStrictEqual([local]);
+    expect(credentialScope(local)).toStrictEqual(credentialScope(host));
+    expect(hostWorkspaceForSync().profiles).toStrictEqual([host]);
+    restoreSyncedHostWorkspace({ profiles: [{ ...host, name: "新名称", note: "云端备注" }], groups: [] });
+    expect(readHostProfiles()).toStrictEqual([{ ...local, name: "新名称" }]);
+    const other = protocol === "telnet" ? { ...host, port: 2323 } : { ...host, username: "another" };
+    restoreSyncedHostWorkspace({ profiles: [{ ...other, note: "云端备注" }], groups: [] });
+    expect(readHostProfiles()).toStrictEqual([other]);
+  });
+
+  it.each(["rdp", "vnc", "telnet"] as const)("clears blank %s notes and recovers hosts with malformed stored notes", protocol => {
+    const host = sanitizeProfile({ ...profile, protocol });
+    saveHostProfiles([{ ...host, note: "维护时间" }]);
+    expect(() => saveHostProfiles([{ ...host, note: "bad\0note" }])).toThrow("主机备注");
+    expect(readHostProfiles()[0]?.note).toBe("维护时间");
+    saveHostProfiles([{ ...host, note: "   \n" }]);
+    expect(readHostProfiles()).toStrictEqual([host]);
+    localStorage.setItem(key, JSON.stringify([{ ...host, note: { password: "invalid" } }]));
+    expect(readHostProfiles()).toStrictEqual([host]);
+  });
+});
+
 describe("SSH connection preferences", () => {
   const transport = { connectTimeoutMs: 120000, keepaliveIntervalMs: 0, terminalType: "screen-256color" as const };
   const advanced = { ...profile, ...transport, environment: "prod" as const, note: "第一行\n第二行", monitorOnConnect: true, newSession: true, sftpPath: "/目录/with space" };
@@ -103,7 +155,7 @@ describe("SSH connection preferences", () => {
 
   it.each(["telnet", "rdp", "vnc"] as const)("drops all SSH-specific settings when switching to %s", protocol => {
     const other = { ...advanced, protocol };
-    expect(sanitizeProfile(other)).toStrictEqual(sanitizeProfile({ ...profile, protocol }));
+    expect(sanitizeProfile(other)).toStrictEqual({ ...sanitizeProfile({ ...profile, protocol }), note: advanced.note });
     expect(terminalConnectionFields(other)).not.toHaveProperty("keepaliveIntervalMs");
     expect(terminalConnectionFields(other)).not.toHaveProperty("connectTimeoutMs");
     expect(terminalConnectionFields(other)).not.toHaveProperty("terminalType");

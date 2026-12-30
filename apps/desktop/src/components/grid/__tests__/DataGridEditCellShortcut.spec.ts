@@ -540,6 +540,28 @@ describe("DataGrid editCell shortcut", () => {
     expect(first.host.querySelector(".cell-edit-input")).toBeNull();
   });
 
+  it("leaves keystrokes and beforeinput to the foreground workbench even when its grid is still mounted", async () => {
+    const { host } = mountGrid({ renderMode: "dom" });
+    await settle();
+    const editor = document.createElement("input");
+    document.body.append(editor);
+    try {
+      editor.focus();
+      await selectDataCell(host, 0, 1);
+      host.setAttribute("inert", "");
+      editor.focus();
+      const key = dispatchKey(editor, "1");
+      const input = new InputEvent("beforeinput", { data: "1", inputType: "insertText", bubbles: true, cancelable: true });
+      editor.dispatchEvent(input);
+      await settle();
+      expect(key.defaultPrevented).toBe(false);
+      expect(input.defaultPrevented).toBe(false);
+      expect(host.querySelector(".cell-edit-input")).toBeNull();
+    } finally {
+      editor.remove();
+    }
+  });
+
   it("releases keyboard ownership when the selected grid is hidden", async () => {
     const { host, visible } = mountGrid({ renderMode: "dom", keepAlive: true });
     const input = document.createElement("input");
