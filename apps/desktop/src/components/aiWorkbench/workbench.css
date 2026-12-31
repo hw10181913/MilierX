@@ -1,0 +1,578 @@
+.mx-ai {
+  --ai-ink: light-dark(#6844ad, #c5a8ff);
+  --ai-wash: color-mix(in srgb, var(--ai-ink) 9%, var(--background));
+  --ai-soft: color-mix(in srgb, var(--muted) 52%, var(--background));
+  --ai-line: color-mix(in srgb, var(--border) 85%, var(--background));
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 13px;
+  line-height: 1.55;
+  container-type: inline-size;
+}
+.mx-ai :where(button, select, summary) {
+  cursor: pointer;
+}
+.mx-ai button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+.mx-ai :where(button, summary):focus-visible {
+  outline: 2px solid var(--ai-ink);
+  outline-offset: -2px;
+}
+.mx-ai svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.8;
+}
+.mx-ai :where(button, select, input, textarea) {
+  font: inherit;
+}
+.mx-ai :where(.ai-rail, .ai-center, .ai-side) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.mx-ai :where(.ai-top, .ai-rail-head, .ai-profile, .ai-select, .ai-line, .ai-controls, .ai-caption, .ai-message-meta, .ai-identity, .ai-alert, .ai-filter, .ai-chips, .ai-tabs) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mx-ai :where(.ai-icon, .ai-button, .ai-link, .ai-badge, .ai-send, .ai-avatar, .ai-mark) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 7px;
+  flex: none;
+  white-space: nowrap;
+}
+.mx-ai .ai-rail {
+  flex: 0 0 clamp(192px, 19%, 272px);
+  background: var(--ai-soft);
+  border-right: 1px solid var(--ai-line);
+}
+.mx-ai .ai-rail-head {
+  height: 48px;
+  flex: none;
+  padding: 0 12px 0 18px;
+}
+.mx-ai .ai-rail-head span,
+.mx-ai small,
+.mx-ai time,
+.mx-ai .ai-caption {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.mx-ai .ai-rail-head .ai-icon,
+.mx-ai .ai-send {
+  margin-left: auto;
+}
+.mx-ai .ai-filter {
+  margin: 0 12px 8px;
+  padding: 7px 9px;
+  background: var(--background);
+  border: 1px solid var(--ai-line);
+  color: var(--muted-foreground);
+  border-radius: 8px;
+}
+.mx-ai .ai-filter input {
+  width: 100%;
+  min-width: 0;
+  outline: none;
+  color: var(--foreground);
+}
+.mx-ai :is(.ai-filter, .ai-composer):focus-within {
+  border-color: var(--ai-ink);
+  box-shadow: 0 0 0 3px var(--ai-wash);
+}
+.mx-ai :is(.ai-history, .ai-log, .ai-overflow) {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.mx-ai .ai-history {
+  padding: 6px 9px;
+}
+.mx-ai .ai-history > p {
+  padding: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.mx-ai .ai-history-row,
+.mx-ai .ai-history-row form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding-inline: 8px;
+  border-radius: 7px;
+  margin-bottom: 2px;
+}
+.mx-ai .ai-history-row form {
+  padding: 0;
+  min-width: 0;
+}
+.mx-ai .ai-history-row input {
+  min-width: 0;
+  background: var(--background);
+  border: 1px solid var(--ai-line);
+  padding: 4px;
+}
+.mx-ai .ai-select {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  text-align: left;
+}
+.mx-ai :is(.ai-select span, .ai-profile span:nth-child(2), .ai-top strong) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.mx-ai .ai-icon {
+  height: 28px;
+  width: 28px;
+  color: var(--muted-foreground);
+}
+.mx-ai :is(.ai-history-row, .ai-profile, .ai-icon, .ai-badge, .ai-button, .ai-tabs button):hover {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+.mx-ai .ai-row-actions {
+  display: none;
+}
+.mx-ai .ai-history-row:is(:hover, :focus-within, .chosen) .ai-row-actions {
+  display: flex;
+}
+.mx-ai .ai-row-actions .ai-icon {
+  width: 23px;
+}
+.mx-ai :is(.ai-history-row.chosen, .ai-icon[aria-pressed="true"], .ai-tabs button[aria-pressed="true"], .ai-avatar) {
+  background: var(--ai-wash);
+  color: var(--ai-ink);
+}
+.mx-ai .ai-profile {
+  border-top: 1px solid var(--ai-line);
+  padding: 14px;
+  text-align: left;
+  gap: 10px;
+}
+.mx-ai .ai-profile small,
+.mx-ai .ai-profile b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mx-ai .ai-profile > svg {
+  margin-left: auto;
+  color: var(--muted-foreground);
+}
+.mx-ai .ai-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+.mx-ai .ai-center {
+  flex: 1;
+}
+.mx-ai .ai-top {
+  height: 46px;
+  flex: none;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--ai-line);
+}
+.mx-ai .ai-top strong {
+  flex: 1;
+  font-weight: 550;
+}
+.mx-ai .ai-badge {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  padding: 4px 7px;
+}
+.mx-ai .ai-badge svg {
+  color: var(--ai-ink);
+  width: 14px;
+  height: 14px;
+}
+.mx-ai .ai-log {
+  display: flex;
+  flex-direction: column;
+  padding: 22px clamp(14px, 4cqw, 54px);
+  overscroll-behavior: contain;
+}
+.mx-ai .ai-intro {
+  margin: auto;
+  width: min(100%, 590px);
+  text-align: center;
+  padding: 24px 0;
+}
+.mx-ai .ai-mark {
+  width: 48px;
+  height: 48px;
+  color: white;
+  background: linear-gradient(145deg, #506dd2, #8c54d0);
+  border-radius: 15px;
+  box-shadow:
+    inset 0 1px 0 #ffffff55,
+    0 5px 14px #693eba24;
+}
+.mx-ai .ai-mark svg {
+  width: 25px;
+  height: 25px;
+}
+.mx-ai .ai-intro h2 {
+  margin: 16px 0 5px;
+  font-size: clamp(19px, 2cqw, 25px);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.mx-ai .ai-intro p {
+  color: var(--muted-foreground);
+}
+.mx-ai .ai-launch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 28px;
+  text-align: left;
+}
+.mx-ai .ai-launch button {
+  padding: 14px 12px;
+  border: 1px solid var(--ai-line);
+  border-radius: 11px;
+  text-align: left;
+}
+.mx-ai .ai-launch svg {
+  color: var(--ai-ink);
+  margin-bottom: 10px;
+  width: 19px;
+  height: 19px;
+}
+.mx-ai .ai-launch button:first-child svg {
+  color: light-dark(#2870b7, #6ab6f6);
+}
+.mx-ai .ai-launch button:nth-child(2) svg {
+  color: light-dark(#057e72, #75d3ba);
+}
+.mx-ai .ai-launch button:hover {
+  background: var(--ai-wash);
+  border-color: color-mix(in srgb, var(--ai-ink) 38%, var(--background));
+}
+.mx-ai .ai-launch b {
+  font-weight: 550;
+  display: block;
+}
+.mx-ai .ai-thread {
+  width: min(100%, 790px);
+  margin-inline: auto;
+}
+.mx-ai .ai-message {
+  margin: 6px 0 28px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.mx-ai .ai-message-meta {
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.mx-ai .ai-message-meta > svg {
+  color: var(--ai-ink);
+}
+.mx-ai .ai-message.user {
+  text-align: right;
+}
+.mx-ai .user .ai-message-meta {
+  justify-content: end;
+}
+.mx-ai .ai-question {
+  display: inline-block;
+  white-space: pre-wrap;
+  background: var(--ai-wash);
+  padding: 11px 15px;
+  border-radius: 14px 3px 14px 14px;
+  text-align: left;
+  max-width: 91%;
+}
+.mx-ai .ai-steps {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin: 6px 0;
+}
+.mx-ai .ai-steps p {
+  padding-left: 16px;
+}
+.mx-ai .ai-source {
+  background: var(--ai-soft);
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin: 6px 0;
+}
+.mx-ai .ai-source > div {
+  white-space: pre-wrap;
+  margin: 10px 0;
+  max-height: 260px;
+  overflow: auto;
+}
+.mx-ai .ai-source summary {
+  color: var(--ai-ink);
+}
+.mx-ai .ai-entry {
+  padding: 0 clamp(12px, 3cqw, 46px) 14px;
+}
+.mx-ai :is(.ai-composer, .ai-caption) {
+  width: min(100%, 810px);
+  margin: auto;
+}
+.mx-ai .ai-composer {
+  padding: 10px 12px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 18px #2122350b;
+  border-radius: 15px;
+}
+.mx-ai .ai-composer textarea {
+  width: 100%;
+  resize: none;
+  padding: 4px;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  max-height: 22vh;
+}
+.mx-ai .ai-caption {
+  margin-top: 8px;
+  justify-content: space-between;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+.mx-ai .ai-controls {
+  gap: 5px;
+}
+.mx-ai .ai-controls select {
+  padding: 5px;
+  max-width: 35%;
+  min-width: 0;
+  font-size: 12px;
+  background: var(--ai-soft);
+  border-radius: 7px;
+}
+.mx-ai .ai-chips {
+  flex-wrap: wrap;
+}
+.mx-ai .ai-chips button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--ai-ink);
+  background: var(--ai-wash);
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+.mx-ai .ai-send {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.mx-ai .ai-send svg {
+  width: 19px;
+  height: 19px;
+}
+.mx-ai :is(.ai-send, .ai-button.primary) {
+  background: #6c4bb3;
+  border-color: #6c4bb3;
+  color: white;
+}
+.mx-ai :is(.ai-send, .ai-button.primary):hover {
+  background: #5836a0;
+}
+.mx-ai .ai-side {
+  width: clamp(355px, 33%, 470px);
+  flex: none;
+  background: var(--background);
+  border-left: 1px solid var(--ai-line);
+  z-index: 2;
+}
+.mx-ai .ai-overflow {
+  padding: 16px;
+}
+.mx-ai :is(.ai-stack, .ai-panel-body, .ai-record) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mx-ai .ai-panel-body {
+  gap: 16px;
+}
+.mx-ai .ai-panel-body h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.mx-ai :is(.ai-panel-body p, .ai-panel-body label) {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.mx-ai .ai-panel-body label {
+  display: grid;
+  gap: 5px;
+}
+.mx-ai .ai-panel-body :is(input, textarea, select) {
+  background: var(--background);
+  color: var(--foreground);
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 13px;
+  outline-color: var(--ai-ink);
+}
+.mx-ai .ai-line {
+  flex-wrap: wrap;
+}
+.mx-ai .ai-line input {
+  flex: 1;
+}
+.mx-ai .ai-button {
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.mx-ai .ai-link {
+  color: var(--ai-ink);
+  font-size: 12px;
+  padding: 4px;
+}
+.mx-ai .ai-link:hover {
+  text-decoration: underline;
+}
+.mx-ai .ai-metrics,
+.mx-ai .ai-identity {
+  padding: 15px 12px;
+  border-radius: 10px;
+  background: var(--ai-wash);
+}
+.mx-ai .ai-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.mx-ai .ai-metrics > div {
+  padding-inline: 6px;
+}
+.mx-ai .ai-metrics b {
+  display: block;
+  font-size: 16px;
+  color: var(--ai-ink);
+  font-variant-numeric: tabular-nums;
+}
+.mx-ai .ai-identity svg {
+  width: 23px;
+  height: 23px;
+  color: var(--ai-ink);
+  margin-inline: 6px;
+}
+.mx-ai .ai-record {
+  border-bottom: 1px solid var(--ai-line);
+  padding: 0 0 12px;
+  gap: 6px;
+}
+.mx-ai .ai-excerpt {
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.mx-ai .ai-tabs {
+  padding: 3px;
+  background: var(--ai-soft);
+  border-radius: 8px;
+  gap: 2px;
+}
+.mx-ai .ai-tabs button {
+  flex: 1;
+  padding: 6px 2px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.mx-ai .ai-alert,
+.mx-ai .ai-panel-body [role="alert"] {
+  color: light-dark(#974619, #fdcf89);
+  background: light-dark(#fff6e5, #412c1b);
+  padding: 9px 14px;
+  font-size: 12px;
+}
+.mx-ai .ai-alert span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 1090px) {
+  .mx-ai .ai-side {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(410px, 100%);
+    box-shadow: -12px 0 28px #1f183714;
+  }
+}
+@container (max-width: 800px) {
+  .mx-ai .ai-log {
+    padding: 12px;
+  }
+  .mx-ai .ai-launch {
+    gap: 5px;
+  }
+  .mx-ai .ai-launch small {
+    display: none;
+  }
+  .mx-ai .ai-launch button {
+    font-size: 12px;
+    padding: 12px 8px;
+  }
+  .mx-ai .ai-top {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .mx-ai .ai-caption span:last-child {
+    display: none;
+  }
+}
+@container (max-width: 620px) {
+  .mx-ai .ai-rail {
+    flex-basis: 150px;
+  }
+  .mx-ai .ai-launch {
+    grid-template-columns: 1fr;
+    margin-top: 12px;
+  }
+  .mx-ai .ai-launch button {
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+  }
+  .mx-ai .ai-launch svg {
+    margin: 0;
+  }
+  .mx-ai .ai-top .ai-badge:last-child,
+  .mx-ai .ai-controls .ai-link {
+    display: none;
+  }
+}

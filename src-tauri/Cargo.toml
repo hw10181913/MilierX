@@ -1,6 +1,6 @@
 [package]
 name = "milierx"
-version = "0.1.23"
+version = "0.1.24"
 description = "MilierX database and remote workspace"
 authors = ["MilierX"]
 license = "Apache-2.0"
@@ -60,11 +60,13 @@ tiberius = { version = "0.12.3", default-features = false, features = ["tds73", 
 tokio-util = { version = "0.7", features = ["compat"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 regex = "1"
+rusqlite = "0.32.1"
 grep = "0.3"
 ignore = "0.4"
 futures = "0.3"
 mongodb = { version = "3.2.5", features = ["socks5-proxy"] }
 percent-encoding = "2"
+html5ever = "0.38"
 minisign-verify = "0.2.5"
 semver = "1"
 sha2 = "0.10"
@@ -109,7 +111,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 webview2-com = "0.38"
 # `windows` crate 与 wry/webview2-com 使用同一份 0.61，仅用其 core 类型
 # （HSTRING/PCWSTR/PWSTR/Interface），供 WebView2 预检调用 COM 接口时构造参数。
-windows = { version = "0.61", default-features = false }
+windows = { version = "0.61", default-features = false, features = ["Data_Pdf", "Foundation", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
 # `cast`（Settings → Settings3 的 QueryInterface）来自 windows-core 的 Interface trait，
 # 版本与 vendored wry / webview2-com-sys 一致。
 windows-core = "0.61"

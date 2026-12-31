@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
-fn credential_scope(account: &NextcloudAccount) -> Result<WebDavConfig, String> {
+pub(super) fn credential_scope(account: &NextcloudAccount) -> Result<WebDavConfig, String> {
     let mut config = account.webdav_config(None)?;
     config.endpoint = format!("nextcloud:{}", config.endpoint);
     Ok(config)

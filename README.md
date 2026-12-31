@@ -1,8 +1,8 @@
 # MilierX
 
-MilierX 提供数据库、终端和接口三个工作台，可在同一窗口管理数据库、SSH、本地终端、SFTP 文件和 API 请求。
+MilierX 提供数据库、终端、接口和 AI 四个工作台，可在同一窗口管理数据库、SSH、本地终端、SFTP 文件、API 请求和个人知识库。
 
-- 版本 0.1.23（Windows x64）
+- 当前正式版为 [0.1.24（Windows x64）](https://github.com/hw10181913/MilierX/releases/tag/v0.1.24)。
 - 首版平台：Windows x64
 - logo：复用 MilierDesk 当前品牌图标
 - 上游基线：dbx 0.6.79，提交 c3fa98a719610b76d9e39b9eb498ee5723ae2b04
@@ -34,6 +34,12 @@ pnpm build:milierx
 应用名 MilierX，标识 `com.milier.milierx`。桌面数据位于独立应用目录；可通过 `MILIERX_DATA_DIR` 指定自定义目录。便携模式标记为 `portable.milierx`。
 
 主机档案保存地址、用户名、分组、认证方式与密钥路径。Windows 桌面版可选择将 SSH 密码和私钥口令保存在系统凭据管理器中，并在主机配置里移除或替换。首次 SSH 连接使用主机指纹确认。
+
+## AI 工作台
+
+在「接口工作台」右侧打开「AI 工作台」。无需登录即可搜索本机知识库、引用资料和保存会话。通过「模型与 MCP」连接模型与工具，通过「账号与同步」登录 MilierX 或绑定 Nextcloud。云端账号各有独立空间，登录不会上传未登录空间的资料。
+
+知识源绑定、增量学习、附件识别和同步范围见 [AI 工作台使用说明](docs/milierx-ai-workbench.md)。组织管理员可参考 [MilierX 身份服务部署](deploy/milierx-identity/README.md)。
 
 ## 接口工作台
 

@@ -15,6 +15,7 @@ import { FileText, FolderPlus } from "@lucide/vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AppToolbar from "@/components/layout/AppToolbar.vue";
 import ApiWorkbenchHost from "@/components/layout/ApiWorkbenchHost.vue";
+import AiWorkbenchHost from "@/components/layout/AiWorkbenchHost.vue";
 import { workbenches, type WorkbenchMode } from "@/components/layout/workbenchNavigation";
 import LinuxResizeHandles from "@/components/layout/LinuxResizeHandles.vue";
 import AppTabBar from "@/components/layout/AppTabBar.vue";
@@ -47,7 +48,8 @@ const automaticJdbcApi = {
 };
 const milierxSurface = ref<WorkbenchMode>("database");
 const apiWorkbenchRef = ref<InstanceType<typeof ApiWorkbenchHost> | null>(null);
-const appUpdatesOnly = computed(() => milierxSurface.value === "api");
+const aiWorkbenchRef = ref<InstanceType<typeof AiWorkbenchHost> | null>(null);
+const appUpdatesOnly = computed(() => milierxSurface.value === "api" || milierxSurface.value === "ai");
 import type { ConfigTab } from "@/components/connection/ConnectionDialog.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -5150,6 +5152,10 @@ async function closeActiveSurface() {
   // an open modal dialog. While a dialog owns the window the keystroke dismisses that
   // dialog instead, exactly like Esc, so the shortcut never goes dead on the user.
   if (dismissOpenModalSurface()) return;
+  if (milierxSurface.value === "ai") {
+    aiWorkbenchRef.value?.run("close");
+    return;
+  }
   if (milierxSurface.value === "api") {
     apiWorkbenchRef.value?.run("close");
     return;
@@ -5213,7 +5219,10 @@ async function handleKeydown(e: KeyboardEvent) {
     if (target?.closest('[role="dialog"], [role="alertdialog"]') || isShortcutEditingTarget(target)) return;
     const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
     const terminal = milierxSurface.value === "remote";
-    if (terminal && isOpenSettingsShortcut(e, shortcuts)) {
+    if (milierxSurface.value === "ai" && isOpenSettingsShortcut(e, shortcuts)) {
+      e.preventDefault();
+      aiWorkbenchRef.value?.run("connections");
+    } else if (terminal && isOpenSettingsShortcut(e, shortcuts)) {
       e.preventDefault();
       openTerminalSettings();
     } else if (terminal && isToggleAiPanelShortcut(e, shortcuts)) {
@@ -5223,10 +5232,12 @@ async function handleKeydown(e: KeyboardEvent) {
       e.preventDefault();
       if (e.repeat) return;
       if (terminal) terminalWorkbenchRef.value?.newTerminal();
+      else if (milierxSurface.value === "ai") aiWorkbenchRef.value?.run("new");
       else apiWorkbenchRef.value?.run("new");
     } else if (isFocusSearchShortcut(e, shortcuts)) {
       e.preventDefault();
       if (terminal) terminalWorkbenchRef.value?.focusSearch();
+      else if (milierxSurface.value === "ai") aiWorkbenchRef.value?.run("search");
       else apiWorkbenchRef.value?.run("search");
     } else if (isCloseTabShortcut(e, shortcuts)) {
       e.preventDefault();
@@ -6066,6 +6077,7 @@ watch(milierxSurface, (surface) => {
           @expand-sidebar="setSidebarOpen(true)"
           @new-query="toolbarNewQuery"
           @api-action="apiWorkbenchRef?.run($event)"
+          @ai-action="aiWorkbenchRef?.run($event)"
           @set-theme-mode="setThemeMode"
           @toggle-ai="toggleRightSidebarPanel('ai')"
           @toggle-history="toggleRightSidebarPanel('history')"
@@ -6117,6 +6129,7 @@ watch(milierxSurface, (surface) => {
         />
 
         <ApiWorkbenchHost v-if="!isDetachedWindowContext" ref="apiWorkbenchRef" :active="milierxSurface === 'api'" />
+        <AiWorkbenchHost v-if="!isDetachedWindowContext && !setupRequired && (!needsAuth || authenticated)" ref="aiWorkbenchRef" :active="milierxSurface === 'ai'" />
 
         <div id="database-workbench" data-workspace-layout v-show="milierxSurface === 'database' || isDetachedWindowContext" :inert="milierxSurface !== 'database' && !isDetachedWindowContext" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />

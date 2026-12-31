@@ -1,0 +1,29 @@
+{
+  "nextcloud": "https://cloud.example.org/office",
+  "ttlMinutes": 480,
+  "users": {
+    "example-user": {
+      "settings": { "defaultModelId": "team-chat" },
+      "models": [
+        {
+          "id": "team-chat",
+          "name": "团队模型",
+          "provider": "openai-compatible",
+          "endpoint": "https://models.example.org/v1",
+          "model": "team-chat",
+          "apiStyle": "completions",
+          "authMethod": "bearer",
+          "apiKeyEnv": "MILIERX_GRANT_EXAMPLE_CHAT"
+        }
+      ],
+      "mcp": [
+        {
+          "id": "team-docs",
+          "name": "团队文档",
+          "url": "https://tools.example.org/mcp",
+          "tokenEnv": "MILIERX_GRANT_EXAMPLE_DOCS"
+        }
+      ]
+    }
+  }
+}

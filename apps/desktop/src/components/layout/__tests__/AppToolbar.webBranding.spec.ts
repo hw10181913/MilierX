@@ -198,7 +198,7 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
   });
 
   it("provides a dedicated toolbar for every workbench in menu order", async () => {
-    expect(workbenches.map(({ id }) => id)).toEqual(["database-workbench", "terminal-workbench", "api-workbench"]);
+    expect(workbenches.map(({ id }) => id)).toEqual(["database-workbench", "terminal-workbench", "api-workbench", "ai-workbench"]);
     for (const { mode, label } of workbenches) {
       const { host, unmount } = mount({ workspaceMode: mode });
       await nextTick();

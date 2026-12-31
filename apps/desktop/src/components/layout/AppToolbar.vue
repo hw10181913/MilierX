@@ -41,8 +41,11 @@ import {
   FileUp,
   Play,
   SlidersHorizontal,
+  MessagesSquare,
+  LibraryBig,
+  UserRound,
 } from "@lucide/vue";
-import { workbenches, type ApiToolbarAction, type WorkbenchMode } from "./workbenchNavigation";
+import { workbenches, type AiToolbarAction, type ApiToolbarAction, type WorkbenchMode } from "./workbenchNavigation";
 import type { LibraryKind } from "@/lib/remote/terminalLibrary";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -115,6 +118,7 @@ const emit = defineEmits<{
   "new-connection": [];
   "new-query": [];
   "api-action": [action: ApiToolbarAction];
+  "ai-action": [action: AiToolbarAction];
   "open-sql-editor-file": [];
   "set-theme-mode": [mode: AppThemeMode];
   "toggle-ai": [];
@@ -150,6 +154,15 @@ const workspace = computed(() => workbenches.find(({ mode }) => mode === props.w
 const isDatabaseWorkspace = computed(() => workspace.value.mode === "database");
 const isTerminalWorkspace = computed(() => workspace.value.mode === "remote");
 const isApiWorkspace = computed(() => workspace.value.mode === "api");
+const isAiWorkspace = computed(() => workspace.value.mode === "ai");
+const ownToolbar = computed(() => isAiWorkspace.value || isApiWorkspace.value);
+const aiTools = [
+  { action: "new", label: "新建会话", icon: MessagesSquare },
+  { action: "knowledge", label: "知识库", icon: BookMarked },
+  { action: "library", label: "个人资料库", icon: LibraryBig },
+  { action: "connections", label: "模型与 MCP", icon: Waypoints },
+  { action: "account", label: "账号与同步", icon: UserRound },
+] as const;
 const apiTools = [
   { action: "new", label: "新建请求", icon: FilePlus2 },
   { action: "import", label: "导入集合", icon: FileUp },
@@ -166,11 +179,11 @@ const terminalPrimaryKeys = ["newConnection", "newQuery"] as const;
 const sharedRightKeys = new Set<string>(["checkUpdates", "alwaysOnTop", "theme", "github"]);
 const toolbarItems = computed(() => settingsStore.editorSettings.toolbarItems);
 const orderedToolbarKeys = computed(() => ({
-  primary: isApiWorkspace.value ? [] : isTerminalWorkspace.value ? terminalPrimaryKeys : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "left").filter((key) =>
+  primary: ownToolbar.value ? [] : isTerminalWorkspace.value ? terminalPrimaryKeys : toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "left").filter((key) =>
     !isToolbarMenuItem(key) || toolbarItems.value.pinnedMenuItems.includes(key)),
   menu: isDatabaseWorkspace.value ? toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "menu") : [],
   right: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "right").filter((key) => isDatabaseWorkspace.value || sharedRightKeys.has(key)),
-  controls: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "controls").filter((key) => !isApiWorkspace.value || key !== "settings"),
+  controls: toolbarGroupOrder(settingsStore.editorSettings.toolbarItemOrder, "controls").filter((key) => !ownToolbar.value || key !== "settings"),
 }));
 watch([orderedToolbarKeys, workspace], resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
@@ -883,7 +896,7 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
   const items = isDatabaseWorkspace.value ? buildDatabaseToolbarMenuItems(includeVisiblePrimaryItems) : [];
   if (isDatabaseWorkspace.value && toolbarItems.value.newConnection === false) items.push({ value: "new-connection", label: newConnectionLabel.value, icon: DatabaseZap, action: () => emit("new-connection"), disabled: false });
   if (isDatabaseWorkspace.value && toolbarItems.value.newQuery === false && props.canNewQuery) items.push({ value: "new-query", label: newQueryLabel.value, icon: FilePlus2, action: () => emit("new-query"), disabled: false });
-  if (!isApiWorkspace.value && toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
+  if (!ownToolbar.value && toolbarItems.value.settings === false) items.push({ value: "settings", label: t("settings.title"), icon: Settings, action: () => emit("open-settings"), disabled: false });
   if (toolbarItems.value.logout === false && props.showLogout) items.push({ value: "logout", label: t("auth.logout"), icon: LogOut, action: () => emit("logout"), disabled: false });
 
   for (const item of overflowRightMenuItems.value) {
@@ -1015,6 +1028,14 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </div>
       <Button v-if="menuAction && !toolbarCollapsed" :data-toolbar-item="toolbarKey" variant="ghost" size="icon" class="toolbar-action-button h-8 w-8 shrink-0" :disabled="menuAction.disabled" :title="menuAction.label" :aria-label="menuAction.label" @click="menuAction.action">
         <component :is="menuAction.icon" class="size-3.5" />
+      </Button>
+    </template>
+    <template v-if="isAiWorkspace">
+      <Button v-for="tool in aiTools" :key="tool.action" type="button" variant="ghost" size="sm" :class="toolbarTextButtonClass"
+        :data-ai-action="tool.action" :aria-label="tool.label" :title="tool.action === 'new' ? formatShortcutTooltip(tool.label, settingsStore.editorSettings.shortcuts.newQuery) : tool.label"
+        @click="emit('ai-action', tool.action)">
+        <component :is="tool.icon" class="size-3.5" />
+        <span :class="tool.action === 'new' ? 'max-[400px]:sr-only' : 'max-[710px]:sr-only'">{{ tool.label }}</span>
       </Button>
     </template>
     <template v-if="isApiWorkspace">
@@ -1356,7 +1377,12 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 [data-workspace-header] :deep([aria-controls="api-workbench"][aria-current=page]) {
   color: light-dark(#2265b0, #80bdff);
 }
-[data-workspace-header] :deep(:is([aria-controls="terminal-workbench"], [aria-controls="api-workbench"])[aria-current=page]) {
+[data-workspace-header] :deep([aria-controls="ai-workbench"][aria-current=page]),
+.app-toolbar [data-ai-action] :deep(svg) {
+  color: light-dark(#6d48b6, #c0a5ff);
+}
+.app-toolbar[data-workspace-actions=ai] { background: color-mix(in srgb, var(--background) 96%, #7750c8); }
+[data-workspace-header] :deep(:is([aria-controls="terminal-workbench"], [aria-controls="api-workbench"], [aria-controls="ai-workbench"])[aria-current=page]) {
   border-color: currentColor;
   background: color-mix(in srgb, currentColor 10%, transparent);
 }

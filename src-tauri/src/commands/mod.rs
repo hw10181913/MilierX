@@ -1,5 +1,7 @@
 pub mod agents;
 pub mod ai;
+pub mod ai_knowledge;
+pub mod ai_space;
 pub mod ai_multi_config;
 pub mod api_workbench;
 pub mod app_relaunch;
